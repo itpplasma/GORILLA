@@ -28,11 +28,13 @@ subroutine field(r,p,z,Br,Bp,Bz,dBrdR,dBrdp,dBrdZ   &
   use tetra_grid_settings_mod, only: g_file_filename, convex_wall_filename, iaxieq_in !=> Michael Eder, 05 May 2022
   use utils_field_divB0_mod, only: field_fourier, field_fourier_derivs, inthecore, stretch_coords, field_eq
   use field_analytic_circ_mod
+  use getout_vector_potentials_mod, only : ar,az
 !
   implicit none
 !
   double precision :: r,p,z,Br,Bp,Bz,dBrdR,dBrdp,dBrdZ         &
                      ,dBpdR,dBpdp,dBpdZ,dBzdR,dBzdp,dBzdZ
+  double precision :: dB_isl(9)
   double precision :: rm,zm,Brc,Bpc,Bzc,dBrdRc,dBrdpc,dBrdZc   &
                      ,dBpdRc,dBpdpc,dBpdZc,dBzdRc,dBzdpc,dBzdZc
   character*1024 :: dummy
@@ -76,6 +78,28 @@ subroutine field(r,p,z,Br,Bp,Bz,dBrdR,dBrdp,dBrdZ   &
                              dBrdR, dBrdp, dBrdZ, &
                              dBpdR, dBpdp, dBpdZ, &
                              dBzdR, dBzdp, dBzdZ)
+    ! Single-harmonic island (ipert > 0): add dB = curl dA (times ampl) and leave the
+    ! unscaled dA_R, dA_Z in ar, az, as the coil path does for vector_potential_rphiz.
+    if(ipert.gt.0) then
+      if(.not.island_on) then
+        print *, 'ERROR field: ipert > 0 with the analytic circular field requires &
+                 &island_halfwidth_analytic_circ > 0 in tetra_grid.inp'
+        stop
+      endif
+      call eval_island_analytic_circ(r, p, z, ar, az, Brc, Bpc, Bzc, dB_isl)
+      Br = Br + Brc*ampl
+      Bp = Bp + Bpc*ampl
+      Bz = Bz + Bzc*ampl
+      dBrdR = dBrdR + dB_isl(1)*ampl
+      dBrdp = dBrdp + dB_isl(2)*ampl
+      dBrdZ = dBrdZ + dB_isl(3)*ampl
+      dBpdR = dBpdR + dB_isl(4)*ampl
+      dBpdp = dBpdp + dB_isl(5)*ampl
+      dBpdZ = dBpdZ + dB_isl(6)*ampl
+      dBzdR = dBzdR + dB_isl(7)*ampl
+      dBzdp = dBzdp + dB_isl(8)*ampl
+      dBzdZ = dBzdZ + dB_isl(9)*ampl
+    endif
     ! Populate the EFIT-style flux-function module variables that the
     ! vector-potential routines consume (field_eq normally sets these, but it
     ! is bypassed for the analytic field). Without this they stay uninitialised

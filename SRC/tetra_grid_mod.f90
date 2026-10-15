@@ -40,7 +40,9 @@
         use field_divB0_mod, only: field
         use field_mod, only: ianalytic_circ
         use field_analytic_circ_mod, only: set_field_analytic_circ, write_flux_functions_analytic_circ
-        use field_analytic_circ_mod, only: load_helical_pert_circ
+        use field_analytic_circ_mod, only: load_helical_pert_circ, setup_island_analytic_circ
+        use tetra_grid_settings_mod, only: island_halfwidth_analytic_circ, island_m_analytic_circ, &
+            island_n_analytic_circ
         !use make_grid_rect_mod, only: make_grid_rect
 !
         implicit none
@@ -173,6 +175,10 @@
                                   (R0_analytic_circ - sfc_s_min*s_edge_ac)**2)
               rho_outer_ac = sqrt(R0_analytic_circ**2 - &
                                   (R0_analytic_circ - sfc_s_max*s_edge_ac)**2)
+              if (island_halfwidth_analytic_circ > 0.d0) &
+                call setup_island_analytic_circ(island_halfwidth_analytic_circ, &
+                    island_m_analytic_circ, island_n_analytic_circ, n_field_periods, &
+                    rho_inner_ac, rho_outer_ac)
               Rmin = rho_inner_ac   ! "R" direction = rho
               Rmax = rho_outer_ac
               Zmin = 0.d0           ! "Z" direction = theta (0 to 2*pi)

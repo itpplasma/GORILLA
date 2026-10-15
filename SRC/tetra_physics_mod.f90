@@ -138,6 +138,7 @@
             & boole_strong_electric_field, boole_save_electric, boole_pert_from_mephit, boole_magnetic_drift
       use strong_electric_field_mod, only: get_electric_field, save_electric_field, get_v_E, save_v_E
       use differentiate_mod, only: differentiate
+      use field_analytic_circ_mod, only: island_on
       use splint_vmec_data_mod, only: splint_vmec_data
       use, intrinsic :: ieee_arithmetic, only: ieee_set_flag, ieee_invalid, ieee_overflow, &
                                               & ieee_divide_by_zero, ieee_get_flag
@@ -234,6 +235,12 @@
         coord_system = coord_system_in
       endif 
 !
+      !The analytic island enters through vector_potential_rphiz only
+      if(island_on.and.(ipert_in.gt.0).and.(coord_system.ne.1)) then
+        print *, 'Error: the analytic-circular island (ipert > 0) requires coord_system = 1.'
+        stop
+      endif
+!
       if(coord_system.eq.2) then
         allocate(dR_ds(nvert))
         allocate(dZ_ds(nvert))
@@ -266,6 +273,14 @@
 !
         call field(rrr,ppp,zzz,B_r,B_p,B_z,dBrdR,dBrdp,dBrdZ,  &      !field must be called in order to obtain Rmin/Rmax and Zmin/Zmax values
                    & dBpdR,dBpdp,dBpdZ,dBzdR,dBzdp,dBzdZ)
+      endif
+!
+      !field() takes ipert from field_divB0.inp on its first call, while the vertex vector
+      !potential uses ipert_in. For the island both must agree, or B and curl(A) differ.
+      if(island_on.and.((ipert.gt.0).neqv.(ipert_in.gt.0))) then
+        print *, 'Error: island needs the same ipert in field_divB0.inp (', ipert, &
+                 ') and in the caller (', ipert_in, ').'
+        stop
       endif
                    
       !Optional input argument bmod_multiplier: Option to calculate magnetic field line (0th order drift orbits)
@@ -1164,9 +1179,13 @@ enddo
         double precision :: rho_ac, q_loc
         double precision :: dA_hp, dP_hp, dA_p, dA_m
         double precision, parameter :: h_hp = 1.d-3
+        double precision :: ar_vertex, az_vertex
 !
         call field(r,phi,z,B_r,B_p,B_z,dBrdR,dBrdp,dBrdZ  &
                   ,dBpdR,dBpdp,dBpdZ,dBzdR,dBzdp,dBzdZ)
+        ! The A_z line integral below calls field() again, which overwrites ar, az.
+        ar_vertex = ar
+        az_vertex = az
 !
         bmod=sqrt(B_r**2+B_p**2+B_z**2)*bmod_multiplier
 !
@@ -1210,8 +1229,8 @@ enddo
         B_phi=B_p*R
 !
         if(ipert.gt.0) then
-          A_r=A_r+ar*ampl
-          A_z=A_z+az*ampl
+          A_r=A_r+ar_vertex*ampl
+          A_z=A_z+az_vertex*ampl
           !A_phi = A_phi + eps * cos(m*theta +n phi)
         endif
 !

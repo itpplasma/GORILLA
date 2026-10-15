@@ -70,6 +70,12 @@
     double precision, public, protected :: helical_pert_amp_analytic_circ = 1.d0
     integer, public, protected :: helical_pert_m_analytic_circ = 0
     integer, public, protected :: helical_pert_n_analytic_circ = 0
+    ! Single-harmonic magnetic island (grid_kind = 5, coord_system = 1), active only for
+    ! ipert > 0 in field_divB0.inp: dA_theta = C cos(m theta + n phi), with C set by the
+    ! island HALF-width [cm] at the resonant surface m iota(r_s) + n = 0. 0 = off.
+    double precision, public, protected :: island_halfwidth_analytic_circ = 0.d0
+    integer, public, protected :: island_m_analytic_circ = 0
+    integer, public, protected :: island_n_analytic_circ = 0
 !
     !Object file with mesh data
     logical,public,protected :: boole_write_mesh_obj
@@ -84,7 +90,8 @@
                             & q_exp_analytic_circ, q_profile_file_analytic_circ, &
                             & helical_pert_file_analytic_circ, &
                             & helical_pert_amp_analytic_circ, &
-                            & helical_pert_m_analytic_circ, helical_pert_n_analytic_circ
+                            & helical_pert_m_analytic_circ, helical_pert_n_analytic_circ, &
+                            & island_halfwidth_analytic_circ, island_m_analytic_circ, island_n_analytic_circ
 !
     public :: load_tetra_grid_inp,set_grid_size,set_n_field_periods,set_n2,set_n3
 !
