@@ -76,6 +76,9 @@
     double precision, public, protected :: island_halfwidth_analytic_circ = 0.d0
     integer, public, protected :: island_m_analytic_circ = 0
     integer, public, protected :: island_n_analytic_circ = 0
+    ! Optional radial envelope of the island perturbation [cm from r_s]; 0 = off.
+    double precision, public, protected :: island_env_inner_analytic_circ = 0.d0
+    double precision, public, protected :: island_env_outer_analytic_circ = 0.d0
 !
     !Object file with mesh data
     logical,public,protected :: boole_write_mesh_obj
@@ -91,7 +94,8 @@
                             & helical_pert_file_analytic_circ, &
                             & helical_pert_amp_analytic_circ, &
                             & helical_pert_m_analytic_circ, helical_pert_n_analytic_circ, &
-                            & island_halfwidth_analytic_circ, island_m_analytic_circ, island_n_analytic_circ
+                            & island_halfwidth_analytic_circ, island_m_analytic_circ, island_n_analytic_circ, &
+                            & island_env_inner_analytic_circ, island_env_outer_analytic_circ
 !
     public :: load_tetra_grid_inp,set_grid_size,set_n_field_periods,set_n2,set_n3
 !

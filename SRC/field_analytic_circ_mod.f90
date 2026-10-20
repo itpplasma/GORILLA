@@ -46,6 +46,9 @@ module field_analytic_circ_mod
   double precision :: isl_C = 0.d0        ! amplitude of covariant dA_theta [G cm^2]
   double precision :: isl_rs = 0.d0       ! resonant radius [cm]
   double precision :: isl_halfwidth = 0.d0
+  ! Optional radial envelope (both > 0 to activate): f = 1 for |r - r_s| <= isl_env_in,
+  ! cos^2 ramp to 0 at |r - r_s| = isl_env_out; dA_r = C f'/m sin(alpha) keeps dB_phi = 0.
+  double precision :: isl_env_in = 0.d0, isl_env_out = 0.d0
 contains
 
   subroutine set_field_analytic_circ(R0, a, B0, q0, q1, q_exp, q_file)
@@ -145,11 +148,13 @@ contains
   end function iota_fl_analytic_circ
 
 
-  subroutine setup_island_analytic_circ(halfwidth, m, n, n_field_periods, rho_min, rho_max)
+  subroutine setup_island_analytic_circ(halfwidth, m, n, n_field_periods, rho_min, rho_max, env_in, env_out)
     ! Constant-amplitude island (derivations_island.pdf, Eq. 12, evaluated at r_s):
     !   isl_C = halfwidth^2 r_s |m iota'(r_s)| |B0| / (4 |n|),
     ! resonance m iota(r_s) + n = 0. With constant isl_C, curl dA has dB_phi = 0.
     double precision, intent(in) :: halfwidth, rho_min, rho_max
+    double precision, intent(in), optional :: env_in, env_out
+    double precision :: s_lo, s_hi
     integer,          intent(in) :: m, n, n_field_periods
     integer, parameter :: nscan = 4000
     integer :: i, nroot, k
@@ -161,12 +166,28 @@ contains
     if (mod(n, n_field_periods) .ne. 0) then
       print *, 'ERROR island: n=', n, ' is not a multiple of n_field_periods=', n_field_periods; stop
     end if
+    isl_env_in = 0.d0; isl_env_out = 0.d0
+    if (present(env_in) .and. present(env_out)) then
+      if (env_out > 0.d0) then
+        if (env_in <= 0.d0 .or. env_in >= env_out) then
+          print *, 'ERROR island: need 0 < envelope inner < outer, got', env_in, env_out; stop
+        end if
+        isl_env_in = env_in; isl_env_out = env_out
+      end if
+    end if
+    ! With an envelope, only the resonance within env_out of the mesh centre counts
+    ! (forced-periodicity backgrounds repeat the resonance near the period boundaries).
+    s_lo = rho_min; s_hi = rho_max
+    if (isl_env_out > 0.d0) then
+      s_lo = max(rho_min, 0.5d0*(rho_min + rho_max) - isl_env_out)
+      s_hi = min(rho_max, 0.5d0*(rho_min + rho_max) + isl_env_out)
+    end if
     nroot = 0
     ra = 0.d0; rb = 0.d0
-    r1 = rho_min
+    r1 = s_lo
     f1 = dble(m)*iota_fl_analytic_circ(r1) + dble(n)
     do i = 1, nscan
-      r2 = rho_min + (rho_max - rho_min)*dble(i)/dble(nscan)
+      r2 = s_lo + (s_hi - s_lo)*dble(i)/dble(nscan)
       f2 = dble(m)*iota_fl_analytic_circ(r2) + dble(n)
       if (f1 .eq. 0.d0 .or. f1*f2 .lt. 0.d0) then
         nroot = nroot + 1
@@ -202,6 +223,13 @@ contains
     isl_n = n
     isl_halfwidth = halfwidth
     isl_C = halfwidth**2 * isl_rs * abs(dble(m)*diota) * abs(B0_ac) / (4.d0*abs(dble(n)))
+    if (isl_env_out > 0.d0) then
+      if (isl_rs - isl_env_out .le. rho_min .or. isl_rs + isl_env_out .ge. rho_max) then
+        print *, 'ERROR island: envelope r_s +- env_out leaves the mesh annulus'; stop
+      end if
+      print *, '[field_analytic_circ] island envelope: flat |r-r_s| <=', isl_env_in, ' cm, zero beyond', &
+               isl_env_out, ' cm'
+    end if
     island_on = .true.
     print *, '[field_analytic_circ] island: m=', m, ' n=', n, ' r_s=', isl_rs, ' cm, halfwidth=', &
              halfwidth, ' cm, iota''=', diota, ' 1/cm, dA_theta=', isl_C, ' G cm^2', &
@@ -220,6 +248,11 @@ contains
 
     dA_R = 0.d0; dA_Z = 0.d0; dBR = 0.d0; dBp = 0.d0; dBZ = 0.d0; dB = 0.d0
     if (.not. island_on) return
+    if (isl_env_out > 0.d0) then
+      call eval_island_envelope(R, phi, Z, dA_R, dA_Z, dBR, dBZ)
+      call island_envelope_derivatives(R, phi, Z, dB)
+      return
+    end if
     x  = R - R0_ac
     r2 = x**2 + Z**2
     if (r2 .le. 0.d0) return
@@ -243,6 +276,69 @@ contains
     dB(8) = -K*Z*g*ca*dble(isl_n)
     dB(9) = -K*(g*sa + Z*dgdZ*sa + Z*g*ca*daldZ)
   end subroutine eval_island_analytic_circ
+
+
+  subroutine island_envelope(r, f, df)
+    ! f(r - r_s): 1 inside isl_env_in, cos^2 ramp to 0 at isl_env_out; df = df/dr.
+    double precision, intent(in)  :: r
+    double precision, intent(out) :: f, df
+    double precision, parameter :: pi = 3.14159265358979323846d0
+    double precision :: ax, u
+    ax = abs(r - isl_rs)
+    if (ax <= isl_env_in) then
+      f = 1.d0; df = 0.d0
+    else if (ax >= isl_env_out) then
+      f = 0.d0; df = 0.d0
+    else
+      u = (ax - isl_env_in)/(isl_env_out - isl_env_in)
+      f = cos(0.5d0*pi*u)**2
+      df = -0.5d0*pi/(isl_env_out - isl_env_in)*sin(pi*u)*sign(1.d0, r - isl_rs)
+    end if
+  end subroutine island_envelope
+
+
+  subroutine eval_island_envelope(R, phi, Z, dA_R, dA_Z, dBR, dBZ)
+    ! dA = C [ (f'/m) sin(alpha) grad r + f cos(alpha) grad theta ] (dB_phi = 0):
+    ! dB = -(n C/R) [ f sin(alpha)/r e_r + (f'/m) cos(alpha) e_theta ].
+    double precision, intent(in)  :: R, phi, Z
+    double precision, intent(out) :: dA_R, dA_Z, dBR, dBZ
+    double precision :: x, rho, al, sa, ca, f, df, ar, at, br, bt
+    dA_R = 0.d0; dA_Z = 0.d0; dBR = 0.d0; dBZ = 0.d0
+    x = R - R0_ac
+    rho = sqrt(x**2 + Z**2)
+    if (rho <= 0.d0) return
+    call island_envelope(rho, f, df)
+    if (f == 0.d0 .and. df == 0.d0) return
+    al = dble(isl_m)*atan2(Z, x) + dble(isl_n)*phi
+    sa = sin(al); ca = cos(al)
+    ar = isl_C*df/dble(isl_m)*sa          ! covariant dA_r
+    at = isl_C*f*ca                         ! covariant dA_theta
+    dA_R = ar*x/rho - at*Z/rho**2
+    dA_Z = ar*Z/rho + at*x/rho**2
+    br = -dble(isl_n)*isl_C/R*f*sa/rho      ! physical dB_r
+    bt = -dble(isl_n)*isl_C/R*df/dble(isl_m)*ca   ! physical dB_theta
+    dBR = br*x/rho - bt*Z/rho
+    dBZ = br*Z/rho + bt*x/rho
+  end subroutine eval_island_envelope
+
+
+  subroutine island_envelope_derivatives(R, phi, Z, dB)
+    ! Central differences of (dB_R, 0, dB_Z) in field() order.
+    double precision, intent(in)  :: R, phi, Z
+    double precision, intent(out) :: dB(9)
+    double precision, parameter :: h = 1.d-4, hp = 1.d-7
+    double precision :: a1, a2, p1(2), m1(2)
+    dB = 0.d0
+    call eval_island_envelope(R + h, phi, Z, a1, a2, p1(1), p1(2))
+    call eval_island_envelope(R - h, phi, Z, a1, a2, m1(1), m1(2))
+    dB(1) = (p1(1) - m1(1))/(2*h); dB(7) = (p1(2) - m1(2))/(2*h)
+    call eval_island_envelope(R, phi + hp, Z, a1, a2, p1(1), p1(2))
+    call eval_island_envelope(R, phi - hp, Z, a1, a2, m1(1), m1(2))
+    dB(2) = (p1(1) - m1(1))/(2*hp); dB(8) = (p1(2) - m1(2))/(2*hp)
+    call eval_island_envelope(R, phi, Z + h, a1, a2, p1(1), p1(2))
+    call eval_island_envelope(R, phi, Z - h, a1, a2, m1(1), m1(2))
+    dB(3) = (p1(1) - m1(1))/(2*h); dB(9) = (p1(2) - m1(2))/(2*h)
+  end subroutine island_envelope_derivatives
 
 
   subroutine load_q_table(fname)
