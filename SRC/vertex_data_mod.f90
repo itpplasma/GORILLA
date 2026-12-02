@@ -15,6 +15,8 @@ module vertex_data_mod
 !   dT_e_dA_phi (optional)        [cm^-3/(G cm^2), eV/(G cm^2)], e.g. from PREPROCESSING/JOREK/profile_gradients.py
 !   n_src, T_i_src, T_e_src       tapered flux-function profiles defining the reference Maxwellian of the
 !   (optional)                    delta-f source [cm^-3, eV] (profile_gradients.py)
+!   E_par (optional)              parallel (inductive) electric field E.B/|B| [statV/cm], e.g. from a JOREK
+!                                 snapshot (jorek_e_par.py); drives delta-f via vertex_data_e_par
 !
     use, intrinsic :: iso_fortran_env, only: dp => real64
     use netcdf
@@ -34,8 +36,11 @@ module vertex_data_mod
     logical, public, protected :: boole_profile_gradients = .false.
     real(dp), dimension(:), allocatable, public, protected :: n_src_2d, T_i_src_2d, T_e_src_2d
     logical, public, protected :: boole_source_profiles = .false.
+    real(dp), dimension(:), allocatable, public, protected :: E_par_2d
+    logical, public, protected :: boole_e_par = .false.
 !
-    public :: load_vertex_data, vertex_data_rphiz, vertex_data_profiles, vertex_data_source_profiles
+    public :: load_vertex_data, vertex_data_rphiz, vertex_data_profiles, vertex_data_source_profiles, &
+              vertex_data_e_par
 !
 contains
 !
@@ -86,6 +91,8 @@ contains
             call read_vertex_variable(ncid, 'T_i_src', T_i_src_2d)
             call read_vertex_variable(ncid, 'T_e_src', T_e_src_2d)
         end if
+        boole_e_par = (nf90_inq_varid(ncid, 'E_par', varid) == nf90_noerr)
+        if (boole_e_par) call read_vertex_variable(ncid, 'E_par', E_par_2d)
 !
         call check_nc(nf90_close(ncid), 'close '//trim(filename))
 !
@@ -193,6 +200,38 @@ contains
 !
 !ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
 !
+    subroutine vertex_data_e_par(ind_tetr, r, z, v_loop, scale_e_par, e_par)
+!
+        ! Parallel electric field [statV/cm] at (r,z) in tetrahedron ind_tetr (barycentric on its triangle):
+        !   e_par = scale_e_par * E_par (file variable, if scale_e_par /= 0)
+        !         + v_loop/(2 pi r) * B_phi/|B|   (uniform loop voltage v_loop [statV], toroidal E_phi)
+        ! B_phi/|B| is interpolated from the vertices. Positive v_loop: E_phi along +phi (right-handed R,phi,Z).
+!
+        integer, intent(in) :: ind_tetr
+        real(dp), intent(in) :: r, z, v_loop, scale_e_par
+        real(dp), intent(out) :: e_par
+        integer :: i_triangle, k(3)
+        real(dp) :: det, l(3)
+        real(dp), parameter :: twopi = 6.283185307179586_dp
+!
+        i_triangle = mod((ind_tetr-1)/3, n_triangles_2d) + 1
+        k = triangles_2d(:, i_triangle)
+        det = (R_2d(k(2))-R_2d(k(1)))*(Z_2d(k(3))-Z_2d(k(1))) - (R_2d(k(3))-R_2d(k(1)))*(Z_2d(k(2))-Z_2d(k(1)))
+        l(2) = ((r-R_2d(k(1)))*(Z_2d(k(3))-Z_2d(k(1))) - (R_2d(k(3))-R_2d(k(1)))*(z-Z_2d(k(1))))/det
+        l(3) = ((R_2d(k(2))-R_2d(k(1)))*(z-Z_2d(k(1))) - (r-R_2d(k(1)))*(Z_2d(k(2))-Z_2d(k(1))))/det
+        l(1) = 1.0_dp - l(2) - l(3)
+!
+        e_par = 0.0_dp
+        if (v_loop /= 0.0_dp) e_par = v_loop/(twopi*r) * sum(l*B_phi_2d(k)/Bmod_2d(k))
+        if (scale_e_par /= 0.0_dp) then
+            if (.not. boole_e_par) error stop 'vertex_data_e_par: vertex data file has no variable E_par'
+            e_par = e_par + scale_e_par*sum(l*E_par_2d(k))
+        end if
+!
+    end subroutine vertex_data_e_par
+!
+!ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+!
     subroutine read_vertex_variable(ncid, name, values)
 !
         integer, intent(in) :: ncid
@@ -231,6 +270,8 @@ contains
         boole_profile_gradients = .false.
         if (allocated(n_src_2d)) deallocate(n_src_2d, T_i_src_2d, T_e_src_2d)
         boole_source_profiles = .false.
+        if (allocated(E_par_2d)) deallocate(E_par_2d)
+        boole_e_par = .false.
         n_vertices_2d = 0
         n_triangles_2d = 0
 !
