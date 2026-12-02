@@ -82,6 +82,9 @@
     !Diagnostic switch: .false. removes curvature and grad-B drifts and the curl(h)
     !part of B* from the equations of motion; E x B and strong-field terms remain.
     logical, public, protected :: boole_magnetic_drift = .true.
+    ! Store per-tetrahedron physics for one toroidal slice (axisymmetric fields only;
+    ! see tetra_physics_mod: boole_slice_storage, pind). Default: one entry per tetrahedron.
+    logical, public, protected :: boole_axisymmetric_storage = .false.
 !
     !Mass and charge numbers (units of amp and echarge) for ispecies=5; ignored otherwise
     double precision, public, protected :: species_mass_number = 0.d0
@@ -120,7 +123,7 @@
                         & i_time_tracing_option, &
                         & boole_strong_electric_field, boole_save_electric, filename_electric_field, filename_electric_drift, &
                         & er_profile_file, er_equil_mapping_file, &
-                        & boole_pert_from_mephit, boole_magnetic_drift, &
+                        & boole_pert_from_mephit, boole_magnetic_drift, boole_axisymmetric_storage, &
                         & species_mass_number, species_charge_number
 !
     public :: load_gorilla_inp,set_eps_Phi, optional_quantities_type

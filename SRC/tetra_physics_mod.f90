@@ -8,8 +8,7 @@
 !---------------------------------------------------------------------------------------------------------
     type tetrahedron_physics
       sequence
-      !Geometric properties
-      double precision, dimension(3)   :: x1     ! coordinates of the first vertex
+      !Geometric properties (coordinates of the first vertex: tetra_x1)
       double precision :: dist_ref               ! normal distance of vertex1 to face1 * |n_1| <-- normal vector to face 1
       double precision, dimension(4)    :: dist_ref_vec
       double precision :: tetra_dist_ref         ! distance reference of a tetrahdron in unit length
@@ -121,8 +120,32 @@
     real(dp), dimension(:), allocatable :: phi_elec
     integer, public, protected :: coord_system
     integer, public, protected :: sign_sqg
-!   
+!
+    ! Coordinates of the first vertex of every tetrahedron (stored for all tetrahedra).
+    double precision, dimension(:,:), allocatable, public, protected :: tetra_x1
+!
+    ! Slice storage (gorilla_settings: boole_axisymmetric_storage). For an axisymmetric field
+    ! the per-tetrahedron data of all toroidal slices are equal up to the first-vertex
+    ! coordinates, so tetra_physics, tetra_physics_poly1 and hamiltonian_time keep one slice
+    ! (ntetr_slice entries) and pind maps a tetrahedron index to its entry. Without slice
+    ! storage pind is the identity and every tetrahedron has its own entry (ntetr_phys = ntetr).
+    logical, public, protected :: boole_slice_storage = .false.
+    integer, public, protected :: ntetr_phys = 0
+    integer, public, protected :: ntetr_slice = 0
+!
   contains
+!
+    pure elemental integer function pind(ind)
+!
+      integer, intent(in) :: ind
+!
+      if (boole_slice_storage) then
+        pind = modulo(ind-1, ntetr_slice) + 1
+      else
+        pind = ind
+      endif
+!
+    end function pind
 !
     subroutine make_tetra_physics(coord_system_in,ipert_in,bmod_multiplier_in, boole_keep_phi_elec)
 !
@@ -135,7 +158,9 @@
       use gorilla_settings_mod, only: eps_Phi,handover_processing_kind, boole_axi_noise_vector_pot, &
             & boole_axi_noise_elec_pot, boole_non_axi_noise_vector_pot, &
             & axi_noise_eps_A, axi_noise_eps_Phi, non_axi_noise_eps_A, &
-            & boole_strong_electric_field, boole_save_electric, boole_pert_from_mephit, boole_magnetic_drift
+            & boole_strong_electric_field, boole_save_electric, boole_pert_from_mephit, boole_magnetic_drift, &
+            & boole_axisymmetric_storage
+      use tetra_grid_settings_mod, only: helical_pert_file_analytic_circ
       use strong_electric_field_mod, only: get_electric_field, save_electric_field, get_v_E, save_v_E
       use differentiate_mod, only: differentiate
       use splint_vmec_data_mod, only: splint_vmec_data
@@ -177,14 +202,33 @@
       integer          :: triangle, n_fourier_modes
       complex, dimension(:,:), allocatable :: A_x1_mat, A_x2_mat, A_x3_mat, b_x1_mat, b_x2_mat, b_x3_mat
 !
+      !Slice storage: only for an axisymmetric analytic circular field (the verified case)
+      boole_slice_storage = .false.
+      ntetr_slice = ntetr
+      if (boole_axisymmetric_storage) then
+        if (grid_kind.ne.5) error stop 'boole_axisymmetric_storage requires grid_kind = 5'
+        if (ipert_in.ne.0) error stop 'boole_axisymmetric_storage requires ipert = 0'
+        if (len_trim(helical_pert_file_analytic_circ).gt.0) &
+            & error stop 'boole_axisymmetric_storage requires no helical perturbation'
+        if (boole_axi_noise_vector_pot.or.boole_axi_noise_elec_pot.or.boole_non_axi_noise_vector_pot) &
+            & error stop 'boole_axisymmetric_storage requires no noise on the potentials'
+        if (boole_pert_from_mephit) error stop 'boole_axisymmetric_storage requires no MEPHIT perturbation'
+        if (handover_processing_kind.eq.2) error stop 'boole_axisymmetric_storage requires handover_processing_kind = 1'
+        if (mod(ntetr,grid_size(2)).ne.0) error stop 'boole_axisymmetric_storage: ntetr is not a multiple of n2'
+        boole_slice_storage = .true.
+        ntetr_slice = ntetr/grid_size(2)
+      endif
+      ntetr_phys = ntetr_slice
+!
       !Allocation of quantities dependent on number of vertices
-      if (.not.allocated(tetra_physics)) allocate(tetra_physics(ntetr))
+      if (.not.allocated(tetra_physics)) allocate(tetra_physics(ntetr_phys))
+      if (.not.allocated(tetra_x1)) allocate(tetra_x1(3,ntetr))
       allocate(A_x1(nvert),A_x2(nvert),A_x3(nvert))
       allocate(bmod(nvert),h_x1(nvert),h_x2(nvert),h_x3(nvert))
       if (.not.allocated(phi_elec)) allocate(phi_elec(nvert))
 !
       !Hamiltonian time quantities
-      if (.not.allocated(hamiltonian_time)) allocate(hamiltonian_time(ntetr))
+      if (.not.allocated(hamiltonian_time)) allocate(hamiltonian_time(ntetr_phys))
 !
       if (.not.allocated(tetra_skew_coord)) then
         !Distinguish the Processing of particle handover to tetrahedron neighbour
@@ -453,13 +497,14 @@ if(boole_save_electric) call save_v_E(v_E_x1,v_E_x2,v_E_x3,v2_E_mod)
   !$OMP& SHARED(ntetr,tetra_grid,coord_system,verts_rphiz,grid_kind,verts_sthetaphi, &
   !$OMP& grid_size,A_x1,A_x2,A_x3,h_x1,h_x2,h_x3,Bmod,phi_elec,v_E_x1,v_E_x2,v_E_x3,v2_E_mod,boole_strong_electric_field, &
   !$OMP& handover_processing_kind,hamiltonian_time, &
-  !$OMP& sqg,tetra_physics,tetra_skew_coord,navec,verts_xyz,mag_axis_R0,mag_axis_Z0,dR_ds,dZ_ds,n_field_periods) &
+  !$OMP& sqg,tetra_physics,tetra_skew_coord,navec,verts_xyz,mag_axis_R0,mag_axis_Z0,dR_ds,dZ_ds,n_field_periods, &
+  !$OMP& tetra_x1,ntetr_phys) &
   !$OMP& PRIVATE(ind_tetr,i,j,k,l,iv,p_x1,p_x2,p_x3,A_phi,A_theta,dA_phi_ds, &
   !$OMP& dA_theta_ds,aiota,R,Z,alam,dR_ds1,dR_dt,dR_dp,dZ_ds1,dZ_dt,dZ_dp,dl_ds,dl_dt,dl_dp, &
   !$OMP& avec,cur_comp1,cur_comp2,cur_comp3,curCoordi,davec_dx1,davec_dx2,davec_dx3,met_det, &
   !$OMP& vertex_indices,ierr,r_minor,mat_gh,vec_h_1)
 !
-  do ind_tetr=1,ntetr
+  do ind_tetr=1,ntetr_phys
 !
     do i=1,4
       iv=tetra_grid(ind_tetr)%ind_knot(i)
@@ -564,13 +609,13 @@ if(boole_save_electric) call save_v_E(v_E_x1,v_E_x2,v_E_x3,v2_E_mod)
     ! Calculate geometric properties (x1,anorm,dist_ref)
     
        ! (1) Coordinates of first vertex within each tetrahedron
-        tetra_physics(ind_tetr)%x1(:) = [p_x1(1),p_x2(1),p_x3(1)]
+        tetra_x1(:,ind_tetr) = [p_x1(1),p_x2(1),p_x3(1)]
 !
         ! (2.1) Major radius R of first vertex within each tetrahedron
-        tetra_physics(ind_tetr)%R1 = verts_rphiz(1,tetra_grid(ind_tetr)%ind_knot(1))
+        tetra_physics(pind(ind_tetr))%R1 = verts_rphiz(1,tetra_grid(ind_tetr)%ind_knot(1))
 !
         ! (2.2) Z of first vertex within each tetrahedron
-        tetra_physics(ind_tetr)%Z1 = verts_rphiz(3,tetra_grid(ind_tetr)%ind_knot(1))
+        tetra_physics(pind(ind_tetr))%Z1 = verts_rphiz(3,tetra_grid(ind_tetr)%ind_knot(1))
 !
         ! (3) Normal vectors anorm (pointing inwards) and dist_ref
         do i=1,4 !Iterating over all 4 faces for which i want to calculate the normal vectors
@@ -590,288 +635,288 @@ if(boole_save_electric) call save_v_E(v_E_x1,v_E_x2,v_E_x3,v2_E_mod)
           cur_comp3(1:2)=cur_comp3(1:2)-cur_comp3(3)
 !
           !calculate the cross product of these 2 vectors
-          tetra_physics(ind_tetr)%anorm(1,i)=cur_comp2(1)*cur_comp3(2)-cur_comp2(2)*cur_comp3(1)
-          tetra_physics(ind_tetr)%anorm(2,i)=cur_comp3(1)*cur_comp1(2)-cur_comp3(2)*cur_comp1(1)
-          tetra_physics(ind_tetr)%anorm(3,i)=cur_comp1(1)*cur_comp2(2)-cur_comp1(2)*cur_comp2(1)
+          tetra_physics(pind(ind_tetr))%anorm(1,i)=cur_comp2(1)*cur_comp3(2)-cur_comp2(2)*cur_comp3(1)
+          tetra_physics(pind(ind_tetr))%anorm(2,i)=cur_comp3(1)*cur_comp1(2)-cur_comp3(2)*cur_comp1(1)
+          tetra_physics(pind(ind_tetr))%anorm(3,i)=cur_comp1(1)*cur_comp2(2)-cur_comp1(2)*cur_comp2(1)
 !
           !Coordinates of the current i-th vertex opposing the current face i
           curCoordi = [p_x1(i),p_x2(i),p_x3(i)]
 !
-          tetra_physics(ind_tetr)%dist_ref_vec(i)                           &
-                  =tetra_physics(ind_tetr)%anorm(1,i)*(curCoordi(1)-cur_comp1(3)) &
-                  +tetra_physics(ind_tetr)%anorm(2,i)*(curCoordi(2)-cur_comp2(3)) &
-                  +tetra_physics(ind_tetr)%anorm(3,i)*(curCoordi(3)-cur_comp3(3))
-          if(tetra_physics(ind_tetr)%dist_ref_vec(i).lt.0.d0) then
-            tetra_physics(ind_tetr)%dist_ref_vec(i)=-tetra_physics(ind_tetr)%dist_ref_vec(i)
-            tetra_physics(ind_tetr)%anorm(:,i)=-tetra_physics(ind_tetr)%anorm(:,i)
+          tetra_physics(pind(ind_tetr))%dist_ref_vec(i)                           &
+                  =tetra_physics(pind(ind_tetr))%anorm(1,i)*(curCoordi(1)-cur_comp1(3)) &
+                  +tetra_physics(pind(ind_tetr))%anorm(2,i)*(curCoordi(2)-cur_comp2(3)) &
+                  +tetra_physics(pind(ind_tetr))%anorm(3,i)*(curCoordi(3)-cur_comp3(3))
+          if(tetra_physics(pind(ind_tetr))%dist_ref_vec(i).lt.0.d0) then
+            tetra_physics(pind(ind_tetr))%dist_ref_vec(i)=-tetra_physics(pind(ind_tetr))%dist_ref_vec(i)
+            tetra_physics(pind(ind_tetr))%anorm(:,i)=-tetra_physics(pind(ind_tetr))%anorm(:,i)
           endif
 !
         enddo
         !Hard coded 1st plane
-        tetra_physics(ind_tetr)%dist_ref = tetra_physics(ind_tetr)%dist_ref_vec(1)
+        tetra_physics(pind(ind_tetr))%dist_ref = tetra_physics(pind(ind_tetr))%dist_ref_vec(1)
 !
     !module of B in the first vertex:
-    tetra_physics(ind_tetr)%bmod1 = avec(1,7)
+    tetra_physics(pind(ind_tetr))%bmod1 = avec(1,7)
 !
     !phi-component of the vector potential A in the first vertex
     select case(coord_system)
         case(1)
-            tetra_physics(ind_tetr)%Aphi1 = avec(1,2)
+            tetra_physics(pind(ind_tetr))%Aphi1 = avec(1,2)
         case(2)
-            tetra_physics(ind_tetr)%Atheta1 = avec(1,2)
-            tetra_physics(ind_tetr)%Aphi1 = avec(1,3)
+            tetra_physics(pind(ind_tetr))%Atheta1 = avec(1,2)
+            tetra_physics(pind(ind_tetr))%Aphi1 = avec(1,3)
     end select
 !
 ! 1st component of the unit vector h in the first vertex
-    tetra_physics(ind_tetr)%h1_1 = avec(1,4)
+    tetra_physics(pind(ind_tetr))%h1_1 = avec(1,4)
 !
 ! 2nd component of the unit vector h in the first vertex
-    tetra_physics(ind_tetr)%h2_1 = avec(1,5)
+    tetra_physics(pind(ind_tetr))%h2_1 = avec(1,5)
 !
 ! 3rd component of the unit vector h in the first vertex
-    tetra_physics(ind_tetr)%h3_1 = avec(1,6)
+    tetra_physics(pind(ind_tetr))%h3_1 = avec(1,6)
 !
 ! Electrostatic Potential Phi in the first vertex:
-    tetra_physics(ind_tetr)%Phi1 = avec(1,8)
+    tetra_physics(pind(ind_tetr))%Phi1 = avec(1,8)
 !
 ! Square root g in the first vertex:
-    if(grid_kind.eq.3) tetra_physics(ind_tetr)%sqg1 = avec(1,11)
+    if(grid_kind.eq.3) tetra_physics(pind(ind_tetr))%sqg1 = avec(1,11)
 !
 ! Components of the drift velocity v_E and modulo squared of drift veloctiy v_E in the first vertex (only if grid_kind =/= 3)
     if(boole_strong_electric_field) then
-        tetra_physics(ind_tetr)%vE1_1 = avec(1,11)
-        tetra_physics(ind_tetr)%vE2_1 = avec(1,12)
-        tetra_physics(ind_tetr)%vE3_1 = avec(1,13)
-        tetra_physics(ind_tetr)%v2Emod_1 = avec(1,14)
+        tetra_physics(pind(ind_tetr))%vE1_1 = avec(1,11)
+        tetra_physics(pind(ind_tetr))%vE2_1 = avec(1,12)
+        tetra_physics(pind(ind_tetr))%vE3_1 = avec(1,13)
+        tetra_physics(pind(ind_tetr))%v2Emod_1 = avec(1,14)
     endif !boole_strong_electric_field (origin quantities)
 ! 
 ! derivatives:
     call differentiate(p_x1,p_x2,p_x3,navec,avec,davec_dx1,davec_dx2,davec_dx3)
 !
 ! "curl(A)" -  $\epsilon^{ijk}\difp{A_k}{x^j}$ :
-    tetra_physics(ind_tetr)%curlA(1) = davec_dx2(3)-davec_dx3(2)
-    tetra_physics(ind_tetr)%curlA(2) = davec_dx3(1)-davec_dx1(3)
-    tetra_physics(ind_tetr)%curlA(3) = davec_dx1(2)-davec_dx2(1)
+    tetra_physics(pind(ind_tetr))%curlA(1) = davec_dx2(3)-davec_dx3(2)
+    tetra_physics(pind(ind_tetr))%curlA(2) = davec_dx3(1)-davec_dx1(3)
+    tetra_physics(pind(ind_tetr))%curlA(3) = davec_dx1(2)-davec_dx2(1)
 !
 ! gradient of B times "curl(A)" - $\epsilon^{ijk}difp{B}{x^i}\difp{A_k}{x^j} :
-    tetra_physics(ind_tetr)%gBxcurlA = davec_dx1(7)*tetra_physics(ind_tetr)%curlA(1) &
-                             + davec_dx2(7)*tetra_physics(ind_tetr)%curlA(2) &
-                             + davec_dx3(7)*tetra_physics(ind_tetr)%curlA(3)
+    tetra_physics(pind(ind_tetr))%gBxcurlA = davec_dx1(7)*tetra_physics(pind(ind_tetr))%curlA(1) &
+                             + davec_dx2(7)*tetra_physics(pind(ind_tetr))%curlA(2) &
+                             + davec_dx3(7)*tetra_physics(pind(ind_tetr))%curlA(3)
 !
 ! gradient of Phi times "curl(A)" - $\epsilon^{ijk}difp{Phi}{x^i}\difp{A_k}{x^j} :
-    tetra_physics(ind_tetr)%gPhixcurlA = davec_dx1(8)*tetra_physics(ind_tetr)%curlA(1) &
-                             + davec_dx2(8)*tetra_physics(ind_tetr)%curlA(2) &
-                             + davec_dx3(8)*tetra_physics(ind_tetr)%curlA(3)
+    tetra_physics(pind(ind_tetr))%gPhixcurlA = davec_dx1(8)*tetra_physics(pind(ind_tetr))%curlA(1) &
+                             + davec_dx2(8)*tetra_physics(pind(ind_tetr))%curlA(2) &
+                             + davec_dx3(8)*tetra_physics(pind(ind_tetr))%curlA(3)
 !
 ! gradient of B module - $\difp{B}{x^i} :
-    tetra_physics(ind_tetr)%gB(1) = davec_dx1(7)
-    tetra_physics(ind_tetr)%gB(2) = davec_dx2(7)
-    tetra_physics(ind_tetr)%gB(3) = davec_dx3(7)
+    tetra_physics(pind(ind_tetr))%gB(1) = davec_dx1(7)
+    tetra_physics(pind(ind_tetr))%gB(2) = davec_dx2(7)
+    tetra_physics(pind(ind_tetr))%gB(3) = davec_dx3(7)
 !
 ! gradient of Phi - $\difp{Phi}{x^i} :
-    tetra_physics(ind_tetr)%gPhi(1) = davec_dx1(8)
-    tetra_physics(ind_tetr)%gPhi(2) = davec_dx2(8)
-    tetra_physics(ind_tetr)%gPhi(3) = davec_dx3(8)
+    tetra_physics(pind(ind_tetr))%gPhi(1) = davec_dx1(8)
+    tetra_physics(pind(ind_tetr))%gPhi(2) = davec_dx2(8)
+    tetra_physics(pind(ind_tetr))%gPhi(3) = davec_dx3(8)
 !
 ! gradient of R - $\difp{R}{x^i} :
-    tetra_physics(ind_tetr)%gR(1) = davec_dx1(9)
-    tetra_physics(ind_tetr)%gR(2) = davec_dx2(9)
-    tetra_physics(ind_tetr)%gR(3) = davec_dx3(9)
+    tetra_physics(pind(ind_tetr))%gR(1) = davec_dx1(9)
+    tetra_physics(pind(ind_tetr))%gR(2) = davec_dx2(9)
+    tetra_physics(pind(ind_tetr))%gR(3) = davec_dx3(9)
 !
 ! gradient of Z - $\difp{Z}{x^i} :
-    tetra_physics(ind_tetr)%gZ(1) = davec_dx1(10)
-    tetra_physics(ind_tetr)%gZ(2) = davec_dx2(10)
-    tetra_physics(ind_tetr)%gZ(3) = davec_dx3(10)
+    tetra_physics(pind(ind_tetr))%gZ(1) = davec_dx1(10)
+    tetra_physics(pind(ind_tetr))%gZ(2) = davec_dx2(10)
+    tetra_physics(pind(ind_tetr))%gZ(3) = davec_dx3(10)
 !
 ! gradient of sqrtg - $\difp{\sqrt(g)}{x^i} :
     if(grid_kind.eq.3) then
-      tetra_physics(ind_tetr)%gsqg(1) = davec_dx1(11)
-      tetra_physics(ind_tetr)%gsqg(2) = davec_dx2(11)
-      tetra_physics(ind_tetr)%gsqg(3) = davec_dx3(11)
+      tetra_physics(pind(ind_tetr))%gsqg(1) = davec_dx1(11)
+      tetra_physics(pind(ind_tetr))%gsqg(2) = davec_dx2(11)
+      tetra_physics(pind(ind_tetr))%gsqg(3) = davec_dx3(11)
     endif  
 !
 ! gradient of Aphi - $\difp{Aphi}{x^i} :
     select case(coord_system)
         case(1)
-            tetra_physics(ind_tetr)%gAphi(1) = davec_dx1(2)
-            tetra_physics(ind_tetr)%gAphi(2) = davec_dx2(2)
-            tetra_physics(ind_tetr)%gAphi(3) = davec_dx3(2)
+            tetra_physics(pind(ind_tetr))%gAphi(1) = davec_dx1(2)
+            tetra_physics(pind(ind_tetr))%gAphi(2) = davec_dx2(2)
+            tetra_physics(pind(ind_tetr))%gAphi(3) = davec_dx3(2)
         case(2)
-            tetra_physics(ind_tetr)%gAtheta(1) = davec_dx1(2)
-            tetra_physics(ind_tetr)%gAtheta(2) = davec_dx2(2)
-            tetra_physics(ind_tetr)%gAtheta(3) = davec_dx3(2)
-            tetra_physics(ind_tetr)%gAphi(1) = davec_dx1(3)
-            tetra_physics(ind_tetr)%gAphi(2) = davec_dx2(3)
-            tetra_physics(ind_tetr)%gAphi(3) = davec_dx3(3)
+            tetra_physics(pind(ind_tetr))%gAtheta(1) = davec_dx1(2)
+            tetra_physics(pind(ind_tetr))%gAtheta(2) = davec_dx2(2)
+            tetra_physics(pind(ind_tetr))%gAtheta(3) = davec_dx3(2)
+            tetra_physics(pind(ind_tetr))%gAphi(1) = davec_dx1(3)
+            tetra_physics(pind(ind_tetr))%gAphi(2) = davec_dx2(3)
+            tetra_physics(pind(ind_tetr))%gAphi(3) = davec_dx3(3)
     end select
 !
 ! gradient of h1 - $\difp{h1}{x^i} :
-    tetra_physics(ind_tetr)%gh1(1) = davec_dx1(4)
-    tetra_physics(ind_tetr)%gh1(2) = davec_dx2(4)
-    tetra_physics(ind_tetr)%gh1(3) = davec_dx3(4)
+    tetra_physics(pind(ind_tetr))%gh1(1) = davec_dx1(4)
+    tetra_physics(pind(ind_tetr))%gh1(2) = davec_dx2(4)
+    tetra_physics(pind(ind_tetr))%gh1(3) = davec_dx3(4)
 !
 ! gradient of h2 - $\difp{h2}{x^i} :
-    tetra_physics(ind_tetr)%gh2(1) = davec_dx1(5)
-    tetra_physics(ind_tetr)%gh2(2) = davec_dx2(5)
-    tetra_physics(ind_tetr)%gh2(3) = davec_dx3(5)
+    tetra_physics(pind(ind_tetr))%gh2(1) = davec_dx1(5)
+    tetra_physics(pind(ind_tetr))%gh2(2) = davec_dx2(5)
+    tetra_physics(pind(ind_tetr))%gh2(3) = davec_dx3(5)
 !
 ! gradient of h3 - $\difp{h3}{x^i} :
-    tetra_physics(ind_tetr)%gh3(1) = davec_dx1(6)
-    tetra_physics(ind_tetr)%gh3(2) = davec_dx2(6)
-    tetra_physics(ind_tetr)%gh3(3) = davec_dx3(6)
+    tetra_physics(pind(ind_tetr))%gh3(1) = davec_dx1(6)
+    tetra_physics(pind(ind_tetr))%gh3(2) = davec_dx2(6)
+    tetra_physics(pind(ind_tetr))%gh3(3) = davec_dx3(6)
 !
     !Strong electric field quantities (mutually exclusive with grid_kind=3)
     if(boole_strong_electric_field) then
     ! gradient of vE1 - $\difp{vE1}{x^i}:
-        tetra_physics(ind_tetr)%gvE1(1) = davec_dx1(11)
-        tetra_physics(ind_tetr)%gvE1(2) = davec_dx2(11)
-        tetra_physics(ind_tetr)%gvE1(3) = davec_dx3(11)
+        tetra_physics(pind(ind_tetr))%gvE1(1) = davec_dx1(11)
+        tetra_physics(pind(ind_tetr))%gvE1(2) = davec_dx2(11)
+        tetra_physics(pind(ind_tetr))%gvE1(3) = davec_dx3(11)
     ! gradient of vE2 - $\difp{vE2}{x^i}:
-        tetra_physics(ind_tetr)%gvE2(1) = davec_dx1(12)
-        tetra_physics(ind_tetr)%gvE2(2) = davec_dx2(12)
-        tetra_physics(ind_tetr)%gvE2(3) = davec_dx3(12)
+        tetra_physics(pind(ind_tetr))%gvE2(1) = davec_dx1(12)
+        tetra_physics(pind(ind_tetr))%gvE2(2) = davec_dx2(12)
+        tetra_physics(pind(ind_tetr))%gvE2(3) = davec_dx3(12)
     ! gradient of vE3 - $\difp{vE3}{x^i}:
-        tetra_physics(ind_tetr)%gvE3(1) = davec_dx1(13)
-        tetra_physics(ind_tetr)%gvE3(2) = davec_dx2(13)
-        tetra_physics(ind_tetr)%gvE3(3) = davec_dx3(13)
+        tetra_physics(pind(ind_tetr))%gvE3(1) = davec_dx1(13)
+        tetra_physics(pind(ind_tetr))%gvE3(2) = davec_dx2(13)
+        tetra_physics(pind(ind_tetr))%gvE3(3) = davec_dx3(13)
     ! gradient of v2Emod - $\difp{v2Emod}{x^i}:
-        tetra_physics(ind_tetr)%gv2Emod(1) = davec_dx1(14)
-        tetra_physics(ind_tetr)%gv2Emod(2) = davec_dx2(14)
-        tetra_physics(ind_tetr)%gv2Emod(3) = davec_dx3(14)
+        tetra_physics(pind(ind_tetr))%gv2Emod(1) = davec_dx1(14)
+        tetra_physics(pind(ind_tetr))%gv2Emod(2) = davec_dx2(14)
+        tetra_physics(pind(ind_tetr))%gv2Emod(3) = davec_dx3(14)
     ! "curl(vE)" -  $\epsilon^{ijk}\difp{vE_k}{x^j}$ :
-        tetra_physics(ind_tetr)%curlvE(1) = davec_dx2(13)-davec_dx3(12)
-        tetra_physics(ind_tetr)%curlvE(2) = davec_dx3(11)-davec_dx1(13)
-        tetra_physics(ind_tetr)%curlvE(3) = davec_dx1(12)-davec_dx2(11)
+        tetra_physics(pind(ind_tetr))%curlvE(1) = davec_dx2(13)-davec_dx3(12)
+        tetra_physics(pind(ind_tetr))%curlvE(2) = davec_dx3(11)-davec_dx1(13)
+        tetra_physics(pind(ind_tetr))%curlvE(3) = davec_dx1(12)-davec_dx2(11)
     ! "vector product" of grad v2Emod times vector h in the first vertex:
-        tetra_physics(ind_tetr)%gv2Emodxh1(1) = davec_dx2(14)*avec(1,6)-davec_dx3(14)*avec(1,5)
-        tetra_physics(ind_tetr)%gv2Emodxh1(2) = davec_dx3(14)*avec(1,4)-davec_dx1(14)*avec(1,6)
-        tetra_physics(ind_tetr)%gv2Emodxh1(3) = davec_dx1(14)*avec(1,5)-davec_dx2(14)*avec(1,4)
+        tetra_physics(pind(ind_tetr))%gv2Emodxh1(1) = davec_dx2(14)*avec(1,6)-davec_dx3(14)*avec(1,5)
+        tetra_physics(pind(ind_tetr))%gv2Emodxh1(2) = davec_dx3(14)*avec(1,4)-davec_dx1(14)*avec(1,6)
+        tetra_physics(pind(ind_tetr))%gv2Emodxh1(3) = davec_dx1(14)*avec(1,5)-davec_dx2(14)*avec(1,4)
     ! gradient of v2Emod times "curl(A)" - $\epsilon^{ijk}difp{v2Emod}{x^i}\difp{A_k}{x^j} :
-        tetra_physics(ind_tetr)%gv2EmodxcurlA = davec_dx1(14)*tetra_physics(ind_tetr)%curlA(1) &
-                                                + davec_dx2(14)*tetra_physics(ind_tetr)%curlA(2) &
-                                                + davec_dx3(14)*tetra_physics(ind_tetr)%curlA(3)
+        tetra_physics(pind(ind_tetr))%gv2EmodxcurlA = davec_dx1(14)*tetra_physics(pind(ind_tetr))%curlA(1) &
+                                                + davec_dx2(14)*tetra_physics(pind(ind_tetr))%curlA(2) &
+                                                + davec_dx3(14)*tetra_physics(pind(ind_tetr))%curlA(3)
     ! gradient of B times "curl(vE)" - $\epsilon^{ijk}difp{B}{x^i}\difp{vE_k}{x^j} :
-        tetra_physics(ind_tetr)%gBxcurlvE = davec_dx1(7)*tetra_physics(ind_tetr)%curlvE(1) &
-                                            + davec_dx2(7)*tetra_physics(ind_tetr)%curlvE(2) &
-                                            + davec_dx3(7)*tetra_physics(ind_tetr)%curlvE(3)
+        tetra_physics(pind(ind_tetr))%gBxcurlvE = davec_dx1(7)*tetra_physics(pind(ind_tetr))%curlvE(1) &
+                                            + davec_dx2(7)*tetra_physics(pind(ind_tetr))%curlvE(2) &
+                                            + davec_dx3(7)*tetra_physics(pind(ind_tetr))%curlvE(3)
     ! gradient of Phi times "curl(vE)" - $\epsilon^{ijk}difp{Phi}{x^i}\difp{vE_k}{x^j} :
-        tetra_physics(ind_tetr)%gPhixcurlvE = davec_dx1(8)*tetra_physics(ind_tetr)%curlvE(1) &
-                                            + davec_dx2(8)*tetra_physics(ind_tetr)%curlvE(2) &
-                                            + davec_dx3(8)*tetra_physics(ind_tetr)%curlvE(3)
+        tetra_physics(pind(ind_tetr))%gPhixcurlvE = davec_dx1(8)*tetra_physics(pind(ind_tetr))%curlvE(1) &
+                                            + davec_dx2(8)*tetra_physics(pind(ind_tetr))%curlvE(2) &
+                                            + davec_dx3(8)*tetra_physics(pind(ind_tetr))%curlvE(3)
     ! gradient of v2Emod times "curl(vE)" - $\epsilon^{ijk}difp{v2Emod}{x^i}\difp{vE_k}{x^j} :
-        tetra_physics(ind_tetr)%gv2EmodxcurlvE = davec_dx1(14)*tetra_physics(ind_tetr)%curlvE(1) &
-                                                + davec_dx2(14)*tetra_physics(ind_tetr)%curlvE(2) &
-                                                + davec_dx3(14)*tetra_physics(ind_tetr)%curlvE(3)
+        tetra_physics(pind(ind_tetr))%gv2EmodxcurlvE = davec_dx1(14)*tetra_physics(pind(ind_tetr))%curlvE(1) &
+                                                + davec_dx2(14)*tetra_physics(pind(ind_tetr))%curlvE(2) &
+                                                + davec_dx3(14)*tetra_physics(pind(ind_tetr))%curlvE(3)
     endif !boole_strong_electric_field (differentiated quantities)
 !
 ! "curl(h)" -  $\epsilon^{ijk}\difp{h_k}{x^j}$ :
-    tetra_physics(ind_tetr)%curlh(1) = davec_dx2(6)-davec_dx3(5)
-    tetra_physics(ind_tetr)%curlh(2) = davec_dx3(4)-davec_dx1(6)
-    tetra_physics(ind_tetr)%curlh(3) = davec_dx1(5)-davec_dx2(4)
+    tetra_physics(pind(ind_tetr))%curlh(1) = davec_dx2(6)-davec_dx3(5)
+    tetra_physics(pind(ind_tetr))%curlh(2) = davec_dx3(4)-davec_dx1(6)
+    tetra_physics(pind(ind_tetr))%curlh(3) = davec_dx1(5)-davec_dx2(4)
 !
 ! "vector product" of grad B times vector h in the first vertex:
-    tetra_physics(ind_tetr)%gBxh1(1) = davec_dx2(7)*avec(1,6)-davec_dx3(7)*avec(1,5)
-    tetra_physics(ind_tetr)%gBxh1(2) = davec_dx3(7)*avec(1,4)-davec_dx1(7)*avec(1,6)
-    tetra_physics(ind_tetr)%gBxh1(3) = davec_dx1(7)*avec(1,5)-davec_dx2(7)*avec(1,4)
+    tetra_physics(pind(ind_tetr))%gBxh1(1) = davec_dx2(7)*avec(1,6)-davec_dx3(7)*avec(1,5)
+    tetra_physics(pind(ind_tetr))%gBxh1(2) = davec_dx3(7)*avec(1,4)-davec_dx1(7)*avec(1,6)
+    tetra_physics(pind(ind_tetr))%gBxh1(3) = davec_dx1(7)*avec(1,5)-davec_dx2(7)*avec(1,4)
 !
 ! "vector product" of grad Phi times vector h in the first vertex:
-    tetra_physics(ind_tetr)%gPhixh1(1) = davec_dx2(8)*avec(1,6)-davec_dx3(8)*avec(1,5)
-    tetra_physics(ind_tetr)%gPhixh1(2) = davec_dx3(8)*avec(1,4)-davec_dx1(8)*avec(1,6)
-    tetra_physics(ind_tetr)%gPhixh1(3) = davec_dx1(8)*avec(1,5)-davec_dx2(8)*avec(1,4)
+    tetra_physics(pind(ind_tetr))%gPhixh1(1) = davec_dx2(8)*avec(1,6)-davec_dx3(8)*avec(1,5)
+    tetra_physics(pind(ind_tetr))%gPhixh1(2) = davec_dx3(8)*avec(1,4)-davec_dx1(8)*avec(1,6)
+    tetra_physics(pind(ind_tetr))%gPhixh1(3) = davec_dx1(8)*avec(1,5)-davec_dx2(8)*avec(1,4)
 !
 ! real space part of matrix alpha:
-    tetra_physics(ind_tetr)%alpmat(1,1) = 2.d0*tetra_physics(ind_tetr)%curlh(1)*tetra_physics(ind_tetr)%gB(1) &
+    tetra_physics(pind(ind_tetr))%alpmat(1,1) = 2.d0*tetra_physics(pind(ind_tetr))%curlh(1)*tetra_physics(pind(ind_tetr))%gB(1) &
                                 + davec_dx2(7)*davec_dx1(6)-davec_dx3(7)*davec_dx1(5)
-    tetra_physics(ind_tetr)%alpmat(1,2) = 2.d0*tetra_physics(ind_tetr)%curlh(1)*tetra_physics(ind_tetr)%gB(2) &
+    tetra_physics(pind(ind_tetr))%alpmat(1,2) = 2.d0*tetra_physics(pind(ind_tetr))%curlh(1)*tetra_physics(pind(ind_tetr))%gB(2) &
                                 + davec_dx2(7)*davec_dx2(6)-davec_dx3(7)*davec_dx2(5)
-    tetra_physics(ind_tetr)%alpmat(1,3) = 2.d0*tetra_physics(ind_tetr)%curlh(1)*tetra_physics(ind_tetr)%gB(3) &
+    tetra_physics(pind(ind_tetr))%alpmat(1,3) = 2.d0*tetra_physics(pind(ind_tetr))%curlh(1)*tetra_physics(pind(ind_tetr))%gB(3) &
                                 + davec_dx2(7)*davec_dx3(6)-davec_dx3(7)*davec_dx3(5)
 !
-    tetra_physics(ind_tetr)%alpmat(2,1) = 2.d0*tetra_physics(ind_tetr)%curlh(2)*tetra_physics(ind_tetr)%gB(1) &
+    tetra_physics(pind(ind_tetr))%alpmat(2,1) = 2.d0*tetra_physics(pind(ind_tetr))%curlh(2)*tetra_physics(pind(ind_tetr))%gB(1) &
                                 + davec_dx3(7)*davec_dx1(4)-davec_dx1(7)*davec_dx1(6)
-    tetra_physics(ind_tetr)%alpmat(2,2) = 2.d0*tetra_physics(ind_tetr)%curlh(2)*tetra_physics(ind_tetr)%gB(2) &
+    tetra_physics(pind(ind_tetr))%alpmat(2,2) = 2.d0*tetra_physics(pind(ind_tetr))%curlh(2)*tetra_physics(pind(ind_tetr))%gB(2) &
                                 + davec_dx3(7)*davec_dx2(4)-davec_dx1(7)*davec_dx2(6)
-    tetra_physics(ind_tetr)%alpmat(2,3) = 2.d0*tetra_physics(ind_tetr)%curlh(2)*tetra_physics(ind_tetr)%gB(3) &
+    tetra_physics(pind(ind_tetr))%alpmat(2,3) = 2.d0*tetra_physics(pind(ind_tetr))%curlh(2)*tetra_physics(pind(ind_tetr))%gB(3) &
                                 + davec_dx3(7)*davec_dx3(4)-davec_dx1(7)*davec_dx3(6)
 !
-    tetra_physics(ind_tetr)%alpmat(3,1) = 2.d0*tetra_physics(ind_tetr)%curlh(3)*tetra_physics(ind_tetr)%gB(1) &
+    tetra_physics(pind(ind_tetr))%alpmat(3,1) = 2.d0*tetra_physics(pind(ind_tetr))%curlh(3)*tetra_physics(pind(ind_tetr))%gB(1) &
                                 + davec_dx1(7)*davec_dx1(5)-davec_dx2(7)*davec_dx1(4)
-    tetra_physics(ind_tetr)%alpmat(3,2) = 2.d0*tetra_physics(ind_tetr)%curlh(3)*tetra_physics(ind_tetr)%gB(2) &
+    tetra_physics(pind(ind_tetr))%alpmat(3,2) = 2.d0*tetra_physics(pind(ind_tetr))%curlh(3)*tetra_physics(pind(ind_tetr))%gB(2) &
                                 + davec_dx1(7)*davec_dx2(5)-davec_dx2(7)*davec_dx2(4)
-    tetra_physics(ind_tetr)%alpmat(3,3) = 2.d0*tetra_physics(ind_tetr)%curlh(3)*tetra_physics(ind_tetr)%gB(3) &
+    tetra_physics(pind(ind_tetr))%alpmat(3,3) = 2.d0*tetra_physics(pind(ind_tetr))%curlh(3)*tetra_physics(pind(ind_tetr))%gB(3) &
                                 + davec_dx1(7)*davec_dx3(5)-davec_dx2(7)*davec_dx3(4)
 !
 ! real space part of matrix beta:
-    tetra_physics(ind_tetr)%betmat(1,1) = 2.d0*tetra_physics(ind_tetr)%curlh(1)*tetra_physics(ind_tetr)%gPhi(1) &
+    tetra_physics(pind(ind_tetr))%betmat(1,1) = 2.d0*tetra_physics(pind(ind_tetr))%curlh(1)*tetra_physics(pind(ind_tetr))%gPhi(1) &
                                 + davec_dx2(8)*davec_dx1(6)-davec_dx3(8)*davec_dx1(5)
-    tetra_physics(ind_tetr)%betmat(1,2) = 2.d0*tetra_physics(ind_tetr)%curlh(1)*tetra_physics(ind_tetr)%gPhi(2) &
+    tetra_physics(pind(ind_tetr))%betmat(1,2) = 2.d0*tetra_physics(pind(ind_tetr))%curlh(1)*tetra_physics(pind(ind_tetr))%gPhi(2) &
                                 + davec_dx2(8)*davec_dx2(6)-davec_dx3(8)*davec_dx2(5)
-    tetra_physics(ind_tetr)%betmat(1,3) = 2.d0*tetra_physics(ind_tetr)%curlh(1)*tetra_physics(ind_tetr)%gPhi(3) &
+    tetra_physics(pind(ind_tetr))%betmat(1,3) = 2.d0*tetra_physics(pind(ind_tetr))%curlh(1)*tetra_physics(pind(ind_tetr))%gPhi(3) &
                                 + davec_dx2(8)*davec_dx3(6)-davec_dx3(8)*davec_dx3(5)
 !
-    tetra_physics(ind_tetr)%betmat(2,1) = 2.d0*tetra_physics(ind_tetr)%curlh(2)*tetra_physics(ind_tetr)%gPhi(1) &
+    tetra_physics(pind(ind_tetr))%betmat(2,1) = 2.d0*tetra_physics(pind(ind_tetr))%curlh(2)*tetra_physics(pind(ind_tetr))%gPhi(1) &
                                 + davec_dx3(8)*davec_dx1(4)-davec_dx1(8)*davec_dx1(6)
-    tetra_physics(ind_tetr)%betmat(2,2) = 2.d0*tetra_physics(ind_tetr)%curlh(2)*tetra_physics(ind_tetr)%gPhi(2) &
+    tetra_physics(pind(ind_tetr))%betmat(2,2) = 2.d0*tetra_physics(pind(ind_tetr))%curlh(2)*tetra_physics(pind(ind_tetr))%gPhi(2) &
                                 + davec_dx3(8)*davec_dx2(4)-davec_dx1(8)*davec_dx2(6)
-    tetra_physics(ind_tetr)%betmat(2,3) = 2.d0*tetra_physics(ind_tetr)%curlh(2)*tetra_physics(ind_tetr)%gPhi(3) &
+    tetra_physics(pind(ind_tetr))%betmat(2,3) = 2.d0*tetra_physics(pind(ind_tetr))%curlh(2)*tetra_physics(pind(ind_tetr))%gPhi(3) &
                                 + davec_dx3(8)*davec_dx3(4)-davec_dx1(8)*davec_dx3(6)
 !
-    tetra_physics(ind_tetr)%betmat(3,1) = 2.d0*tetra_physics(ind_tetr)%curlh(3)*tetra_physics(ind_tetr)%gPhi(1) &
+    tetra_physics(pind(ind_tetr))%betmat(3,1) = 2.d0*tetra_physics(pind(ind_tetr))%curlh(3)*tetra_physics(pind(ind_tetr))%gPhi(1) &
                                 + davec_dx1(8)*davec_dx1(5)-davec_dx2(8)*davec_dx1(4)
-    tetra_physics(ind_tetr)%betmat(3,2) = 2.d0*tetra_physics(ind_tetr)%curlh(3)*tetra_physics(ind_tetr)%gPhi(2) &
+    tetra_physics(pind(ind_tetr))%betmat(3,2) = 2.d0*tetra_physics(pind(ind_tetr))%curlh(3)*tetra_physics(pind(ind_tetr))%gPhi(2) &
                                 + davec_dx1(8)*davec_dx2(5)-davec_dx2(8)*davec_dx2(4)
-    tetra_physics(ind_tetr)%betmat(3,3) = 2.d0*tetra_physics(ind_tetr)%curlh(3)*tetra_physics(ind_tetr)%gPhi(3) &
+    tetra_physics(pind(ind_tetr))%betmat(3,3) = 2.d0*tetra_physics(pind(ind_tetr))%curlh(3)*tetra_physics(pind(ind_tetr))%gPhi(3) &
                                 + davec_dx1(8)*davec_dx3(5)-davec_dx2(8)*davec_dx3(4)
 !
 ! trace of real space part of matrix alpha (element $\alpha^4_4$):
-    tetra_physics(ind_tetr)%spalpmat = tetra_physics(ind_tetr)%alpmat(1,1) &
-                             + tetra_physics(ind_tetr)%alpmat(2,2) &
-                             + tetra_physics(ind_tetr)%alpmat(3,3)
+    tetra_physics(pind(ind_tetr))%spalpmat = tetra_physics(pind(ind_tetr))%alpmat(1,1) &
+                             + tetra_physics(pind(ind_tetr))%alpmat(2,2) &
+                             + tetra_physics(pind(ind_tetr))%alpmat(3,3)
 !
 ! trace of real space part of matrix beta (element $\beta^4_4$):
-    tetra_physics(ind_tetr)%spbetmat = tetra_physics(ind_tetr)%betmat(1,1) &
-                             + tetra_physics(ind_tetr)%betmat(2,2) &
-                             + tetra_physics(ind_tetr)%betmat(3,3)
+    tetra_physics(pind(ind_tetr))%spbetmat = tetra_physics(pind(ind_tetr))%betmat(1,1) &
+                             + tetra_physics(pind(ind_tetr))%betmat(2,2) &
+                             + tetra_physics(pind(ind_tetr))%betmat(3,3)
 !
     if(boole_strong_electric_field) then
         !
         ! real space part of matrix gamma (strong electric fields):
-        tetra_physics(ind_tetr)%gammat(1,1) = 2.d0*tetra_physics(ind_tetr)%curlh(1)*tetra_physics(ind_tetr)%gv2Emod(1) &
+        tetra_physics(pind(ind_tetr))%gammat(1,1) = 2.d0*tetra_physics(pind(ind_tetr))%curlh(1)*tetra_physics(pind(ind_tetr))%gv2Emod(1) &
                                     + davec_dx2(14)*davec_dx1(6)-davec_dx3(14)*davec_dx1(5)
-        tetra_physics(ind_tetr)%gammat(1,2) = 2.d0*tetra_physics(ind_tetr)%curlh(1)*tetra_physics(ind_tetr)%gv2Emod(2) &
+        tetra_physics(pind(ind_tetr))%gammat(1,2) = 2.d0*tetra_physics(pind(ind_tetr))%curlh(1)*tetra_physics(pind(ind_tetr))%gv2Emod(2) &
                                     + davec_dx2(14)*davec_dx2(6)-davec_dx3(14)*davec_dx2(5)
-        tetra_physics(ind_tetr)%gammat(1,3) = 2.d0*tetra_physics(ind_tetr)%curlh(1)*tetra_physics(ind_tetr)%gv2Emod(3) &
+        tetra_physics(pind(ind_tetr))%gammat(1,3) = 2.d0*tetra_physics(pind(ind_tetr))%curlh(1)*tetra_physics(pind(ind_tetr))%gv2Emod(3) &
                                     + davec_dx2(14)*davec_dx3(6)-davec_dx3(14)*davec_dx3(5)
         !
-        tetra_physics(ind_tetr)%gammat(2,1) = 2.d0*tetra_physics(ind_tetr)%curlh(2)*tetra_physics(ind_tetr)%gv2Emod(1) &
+        tetra_physics(pind(ind_tetr))%gammat(2,1) = 2.d0*tetra_physics(pind(ind_tetr))%curlh(2)*tetra_physics(pind(ind_tetr))%gv2Emod(1) &
                                     + davec_dx3(14)*davec_dx1(4)-davec_dx1(14)*davec_dx1(6)
-        tetra_physics(ind_tetr)%gammat(2,2) = 2.d0*tetra_physics(ind_tetr)%curlh(2)*tetra_physics(ind_tetr)%gv2Emod(2) &
+        tetra_physics(pind(ind_tetr))%gammat(2,2) = 2.d0*tetra_physics(pind(ind_tetr))%curlh(2)*tetra_physics(pind(ind_tetr))%gv2Emod(2) &
                                     + davec_dx3(14)*davec_dx2(4)-davec_dx1(14)*davec_dx2(6)
-        tetra_physics(ind_tetr)%gammat(2,3) = 2.d0*tetra_physics(ind_tetr)%curlh(2)*tetra_physics(ind_tetr)%gv2Emod(3) &
+        tetra_physics(pind(ind_tetr))%gammat(2,3) = 2.d0*tetra_physics(pind(ind_tetr))%curlh(2)*tetra_physics(pind(ind_tetr))%gv2Emod(3) &
                                     + davec_dx3(14)*davec_dx3(4)-davec_dx1(14)*davec_dx3(6)
         !
-        tetra_physics(ind_tetr)%gammat(3,1) = 2.d0*tetra_physics(ind_tetr)%curlh(3)*tetra_physics(ind_tetr)%gv2Emod(1) &
+        tetra_physics(pind(ind_tetr))%gammat(3,1) = 2.d0*tetra_physics(pind(ind_tetr))%curlh(3)*tetra_physics(pind(ind_tetr))%gv2Emod(1) &
                                     + davec_dx1(14)*davec_dx1(5)-davec_dx2(14)*davec_dx1(4)
-        tetra_physics(ind_tetr)%gammat(3,2) = 2.d0*tetra_physics(ind_tetr)%curlh(3)*tetra_physics(ind_tetr)%gv2Emod(2) &
+        tetra_physics(pind(ind_tetr))%gammat(3,2) = 2.d0*tetra_physics(pind(ind_tetr))%curlh(3)*tetra_physics(pind(ind_tetr))%gv2Emod(2) &
                                     + davec_dx1(14)*davec_dx2(5)-davec_dx2(14)*davec_dx2(4)
-        tetra_physics(ind_tetr)%gammat(3,3) = 2.d0*tetra_physics(ind_tetr)%curlh(3)*tetra_physics(ind_tetr)%gv2Emod(3) &
+        tetra_physics(pind(ind_tetr))%gammat(3,3) = 2.d0*tetra_physics(pind(ind_tetr))%curlh(3)*tetra_physics(pind(ind_tetr))%gv2Emod(3) &
                                     + davec_dx1(14)*davec_dx3(5)-davec_dx2(14)*davec_dx3(4)
         ! trace of real space part of matrix beta (element $\beta^4_4$):
-        tetra_physics(ind_tetr)%spgammat = tetra_physics(ind_tetr)%gammat(1,1) &
-                                    + tetra_physics(ind_tetr)%gammat(2,2) &
-                                    + tetra_physics(ind_tetr)%gammat(3,3)
+        tetra_physics(pind(ind_tetr))%spgammat = tetra_physics(pind(ind_tetr))%gammat(1,1) &
+                                    + tetra_physics(pind(ind_tetr))%gammat(2,2) &
+                                    + tetra_physics(pind(ind_tetr))%gammat(3,3)
     endif !boole_strong_electric_field (gamma matrix)
 !
 ! precomputation of acef_pre for analytical quadratic approximation
-    tetra_physics(ind_tetr)%acoef_pre = matmul(tetra_physics(ind_tetr)%curlA,tetra_physics(ind_tetr)%anorm)
+    tetra_physics(pind(ind_tetr))%acoef_pre = matmul(tetra_physics(pind(ind_tetr))%curlA,tetra_physics(pind(ind_tetr))%anorm)
 !
     if (boole_strong_electric_field) then
         ! Additional precomputed term for analytical quadratic approximation of RK4 pusher in case of strong electric field mode
-        tetra_physics(ind_tetr)%acoef_pre_strong_electric = matmul(tetra_physics(ind_tetr)%curlvE,tetra_physics(ind_tetr)%anorm) 
+        tetra_physics(pind(ind_tetr))%acoef_pre_strong_electric = matmul(tetra_physics(pind(ind_tetr))%curlvE,tetra_physics(pind(ind_tetr))%anorm) 
     endif
 !
 ! Constant dt_dtau averaged over all 4 vertices of tetrahedron
-    tetra_physics(ind_tetr)%dt_dtau_const = 0.d0
+    tetra_physics(pind(ind_tetr))%dt_dtau_const = 0.d0
     do j = 1,4
         ! Calculate metric_determinant dependening on coordinate system and vertex j
         select case(coord_system)
@@ -893,25 +938,25 @@ if(boole_save_electric) call save_v_E(v_E_x1,v_E_x2,v_E_x3,v2_E_mod)
         end select
 !    
         !dt_dtau = metric_determinant * bmod 
-        tetra_physics(ind_tetr)%dt_dtau_const = tetra_physics(ind_tetr)%dt_dtau_const + met_det*  avec(j,7)
+        tetra_physics(pind(ind_tetr))%dt_dtau_const = tetra_physics(pind(ind_tetr))%dt_dtau_const + met_det*  avec(j,7)
 !
     enddo
     !Average over all 4 vertices
-    tetra_physics(ind_tetr)%dt_dtau_const = tetra_physics(ind_tetr)%dt_dtau_const/4.d0
+    tetra_physics(pind(ind_tetr))%dt_dtau_const = tetra_physics(pind(ind_tetr))%dt_dtau_const/4.d0
 !
     !Getting quantities for ExB drift contribution to estimated passing time of orbit in the tetrahedron
     if (boole_strong_electric_field) then
         !In case of strong electric field mode one can acess ExB drift directly
-        tetra_physics(ind_tetr)%v_E_mod_average = 0.d0
+        tetra_physics(pind(ind_tetr))%v_E_mod_average = 0.d0
         do j = 1,4
             iv=tetra_grid(ind_tetr)%ind_knot(j)
 !                
-            tetra_physics(ind_tetr)%v_E_mod_average = tetra_physics(ind_tetr)%v_E_mod_average + sqrt(v2_E_mod(iv))
+            tetra_physics(pind(ind_tetr))%v_E_mod_average = tetra_physics(pind(ind_tetr))%v_E_mod_average + sqrt(v2_E_mod(iv))
         enddo
-        tetra_physics(ind_tetr)%v_E_mod_average = tetra_physics(ind_tetr)%v_E_mod_average/4.d0
+        tetra_physics(pind(ind_tetr))%v_E_mod_average = tetra_physics(pind(ind_tetr))%v_E_mod_average/4.d0
     else
         !Constant electric field modulus in r-direction averaged over all four vertices in case one has not ExB directly available
-        tetra_physics(ind_tetr)%Er_mod = 0.d0
+        tetra_physics(pind(ind_tetr))%Er_mod = 0.d0
         select case(coord_system)
             case(1) !R,Phi,Z --> Cylindrical coordinate system
                 do j = 1,4
@@ -926,45 +971,45 @@ if(boole_save_electric) call save_v_E(v_E_x1,v_E_x2,v_E_x3,v2_E_mod)
                     !raise an FP-invalid exception. The on-axis radial-E contribution is 0.
                     !(grid_kind=5 places a vertex on (R0,0) when the mesh is symmetric.)
                     if(r_minor > 0.d0) then
-                      tetra_physics(ind_tetr)%Er_mod = tetra_physics(ind_tetr)%Er_mod + & !dPhi_dR*dR_dr + dPhi_dZ*dZ_dr
-                                      & (tetra_physics(ind_tetr)%gPhi(1) * (avec(j,9)-mag_axis_R0)/r_minor + &
-                                      &  tetra_physics(ind_tetr)%gPhi(3) * (avec(j,10)-mag_axis_Z0)/r_minor)
+                      tetra_physics(pind(ind_tetr))%Er_mod = tetra_physics(pind(ind_tetr))%Er_mod + & !dPhi_dR*dR_dr + dPhi_dZ*dZ_dr
+                                      & (tetra_physics(pind(ind_tetr))%gPhi(1) * (avec(j,9)-mag_axis_R0)/r_minor + &
+                                      &  tetra_physics(pind(ind_tetr))%gPhi(3) * (avec(j,10)-mag_axis_Z0)/r_minor)
                     endif
                 enddo
             case(2) !s,theta,phi --> Symmetry flux coordinate system 
                 do j = 1,4
                     iv=tetra_grid(ind_tetr)%ind_knot(j)
-                    tetra_physics(ind_tetr)%Er_mod = tetra_physics(ind_tetr)%Er_mod + & !dPhi_ds * ds_dr
-                                    & tetra_physics(ind_tetr)%gPhi(1) * &
+                    tetra_physics(pind(ind_tetr))%Er_mod = tetra_physics(pind(ind_tetr))%Er_mod + & !dPhi_ds * ds_dr
+                                    & tetra_physics(pind(ind_tetr))%gPhi(1) * &
                                     & sqrt((avec(j,9)-mag_axis_R0)**2+(avec(j,10)-mag_axis_Z0)**2) &
                                     & /((avec(j,9)-mag_axis_R0)*dR_ds(iv) + (avec(j,10)-mag_axis_Z0)*dZ_ds(iv))  
                 enddo
         end select
-        tetra_physics(ind_tetr)%Er_mod = abs(tetra_physics(ind_tetr)%Er_mod/4.d0)
+        tetra_physics(pind(ind_tetr))%Er_mod = abs(tetra_physics(pind(ind_tetr))%Er_mod/4.d0)
     endif
 !
 ! Tetrahedron reference distance in the first vertex
-    tetra_physics(ind_tetr)%tetra_dist_ref = 2.d0*pi/n_field_periods*tetra_physics(ind_tetr)%R1/grid_size(2)
+    tetra_physics(pind(ind_tetr))%tetra_dist_ref = 2.d0*pi/n_field_periods*tetra_physics(pind(ind_tetr))%R1/grid_size(2)
 !
 !
         !-------------------- Computation of tetrahedron-dependent constants for Hamiltonian time ------------------------------!
 !
         !Vector $\bh$ in the first vertex
-        vec_h_1 = [tetra_physics(ind_tetr)%h1_1,tetra_physics(ind_tetr)%h2_1,tetra_physics(ind_tetr)%h3_1]
+        vec_h_1 = [tetra_physics(pind(ind_tetr))%h1_1,tetra_physics(pind(ind_tetr))%h2_1,tetra_physics(pind(ind_tetr))%h3_1]
 !
         !Matrix consisting of gradients of the components of h
-        mat_gh(:,1) = tetra_physics(ind_tetr)%gh1
-        mat_gh(:,2) = tetra_physics(ind_tetr)%gh2
-        mat_gh(:,3) = tetra_physics(ind_tetr)%gh3
+        mat_gh(:,1) = tetra_physics(pind(ind_tetr))%gh1
+        mat_gh(:,2) = tetra_physics(pind(ind_tetr))%gh2
+        mat_gh(:,3) = tetra_physics(pind(ind_tetr))%gh3
 !
         !See description in the allocation
-        hamiltonian_time(ind_tetr)%h1_in_curlA = sum(vec_h_1 * tetra_physics(ind_tetr)%curlA)
+        hamiltonian_time(pind(ind_tetr))%h1_in_curlA = sum(vec_h_1 * tetra_physics(pind(ind_tetr))%curlA)
 !
-        hamiltonian_time(ind_tetr)%h1_in_curlh = sum(vec_h_1 * tetra_physics(ind_tetr)%curlh)
+        hamiltonian_time(pind(ind_tetr))%h1_in_curlh = sum(vec_h_1 * tetra_physics(pind(ind_tetr))%curlh)
 !
-        hamiltonian_time(ind_tetr)%vec_mismatch_der = matmul(mat_gh,tetra_physics(ind_tetr)%curlA)
+        hamiltonian_time(pind(ind_tetr))%vec_mismatch_der = matmul(mat_gh,tetra_physics(pind(ind_tetr))%curlA)
 !
-        hamiltonian_time(ind_tetr)%vec_parcurr_der = matmul(mat_gh,tetra_physics(ind_tetr)%curlh)
+        hamiltonian_time(pind(ind_tetr))%vec_parcurr_der = matmul(mat_gh,tetra_physics(pind(ind_tetr))%curlh)
 !
 !
         !-------------- Precomputation of matrices for position exchange in between tetrahedra via Cartesian coorinates ---------!
@@ -1038,9 +1083,27 @@ if(boole_save_electric) call save_v_E(v_E_x1,v_E_x2,v_E_x3,v2_E_mod)
 enddo
 !$OMP END PARALLEL DO
 !
+    !First-vertex coordinates of the tetrahedra outside the stored slice (grid_kind = 5),
+    !with the same periodic correction of the last slice as in the loop above
+    if (boole_slice_storage) then
+      do ind_tetr = ntetr_phys+1, ntetr
+        iv = tetra_grid(ind_tetr)%ind_knot(1)
+        select case(coord_system)
+          case(1)
+            tetra_x1(:,ind_tetr) = verts_rphiz(:,iv)
+            if ((ind_tetr .ge. ntetr-ntetr/grid_size(2)+1) .and. (verts_rphiz(2,iv) .eq. 0.d0)) &
+                & tetra_x1(2,ind_tetr) = 2.d0*pi
+          case(2)
+            tetra_x1(:,ind_tetr) = verts_sthetaphi(:,iv)
+            if ((ind_tetr .ge. ntetr-ntetr/grid_size(2)+1) .and. (verts_sthetaphi(3,iv) .eq. 0.d0)) &
+                & tetra_x1(3,ind_tetr) = 2.d0*pi/n_field_periods
+        end select
+      enddo
+    endif
+!
     ! Applied after the parallel loop so the default drift-on code is unchanged.
     if(.not.boole_magnetic_drift) then
-      do ind_tetr = 1,ntetr
+      do ind_tetr = 1,ntetr_phys
           ! Drift-free diagnostic. The curvature drift (m c/e) v_par^2 curl(h) enters
           ! through the energy substitution for v_par^2: curlh*k1, 2*k3*curlh and the
           ! 2*curlh x grad(B), grad(Phi), grad(v_E^2) parts of alpmat/betmat/gammat.
@@ -1048,23 +1111,23 @@ enddo
           ! curl(h) part of B* in dv_par/dtau. E x B (gPhixh1, grad(Phi) x grad(h)),
           ! streaming curl(A), parallel forces and strong-field terms without curl(h) remain.
           do i = 1,3
-              tetra_physics(ind_tetr)%betmat(i,:) = tetra_physics(ind_tetr)%betmat(i,:) &
-                  & - 2.d0*tetra_physics(ind_tetr)%curlh(i)*tetra_physics(ind_tetr)%gPhi
-              if(boole_strong_electric_field) tetra_physics(ind_tetr)%gammat(i,:) = tetra_physics(ind_tetr)%gammat(i,:) &
-                  & - 2.d0*tetra_physics(ind_tetr)%curlh(i)*tetra_physics(ind_tetr)%gv2Emod
+              tetra_physics(pind(ind_tetr))%betmat(i,:) = tetra_physics(pind(ind_tetr))%betmat(i,:) &
+                  & - 2.d0*tetra_physics(pind(ind_tetr))%curlh(i)*tetra_physics(pind(ind_tetr))%gPhi
+              if(boole_strong_electric_field) tetra_physics(pind(ind_tetr))%gammat(i,:) = tetra_physics(pind(ind_tetr))%gammat(i,:) &
+                  & - 2.d0*tetra_physics(pind(ind_tetr))%curlh(i)*tetra_physics(pind(ind_tetr))%gv2Emod
           enddo
-          tetra_physics(ind_tetr)%alpmat = 0.d0
-          tetra_physics(ind_tetr)%spalpmat = 0.d0
-          tetra_physics(ind_tetr)%spbetmat = 0.d0
-          if(boole_strong_electric_field) tetra_physics(ind_tetr)%spgammat = 0.d0
-          tetra_physics(ind_tetr)%gBxh1 = 0.d0
-          tetra_physics(ind_tetr)%curlh = 0.d0
+          tetra_physics(pind(ind_tetr))%alpmat = 0.d0
+          tetra_physics(pind(ind_tetr))%spalpmat = 0.d0
+          tetra_physics(pind(ind_tetr))%spbetmat = 0.d0
+          if(boole_strong_electric_field) tetra_physics(pind(ind_tetr))%spgammat = 0.d0
+          tetra_physics(pind(ind_tetr))%gBxh1 = 0.d0
+          tetra_physics(pind(ind_tetr))%curlh = 0.d0
       enddo
     endif
 !
 !
         !Save sign of sqrt g - Load value from tetrahedral cell with index 1
-        sign_sqg = int(sign(1.d0,metric_determinant(1,tetra_physics(1)%x1)))
+        sign_sqg = int(sign(1.d0,metric_determinant(1,tetra_x1(:,1))))
 !print *, 'Sign of sqrt g', sign_sqg
 !stop
 !
@@ -1109,15 +1172,15 @@ enddo
         double precision,dimension(4) :: cur_dist_value
 !
         !It is needed to understand, if vector is inside the tetrahedron
-        dist_min=eps*abs(tetra_physics(ind_tetr)%dist_ref)
+        dist_min=eps*abs(tetra_physics(pind(ind_tetr))%dist_ref)
         bool_isinside = .false.
 !
         do ind_normdist = 1,4
           if (ind_normdist .ne. 1) then
-            cur_dist_value(ind_normdist) = sum(tetra_physics(ind_tetr)%anorm(:,ind_normdist)*(current_x-tetra_physics(ind_tetr)%x1))
+            cur_dist_value(ind_normdist) = sum(tetra_physics(pind(ind_tetr))%anorm(:,ind_normdist)*(current_x-tetra_x1(:,ind_tetr)))
           else ! ind_normdist .eq. 1
-            cur_dist_value(ind_normdist) = sum(tetra_physics(ind_tetr)%anorm(:,ind_normdist)*&
-            &(current_x-tetra_physics(ind_tetr)%x1))+tetra_physics(ind_tetr)%dist_ref
+            cur_dist_value(ind_normdist) = sum(tetra_physics(pind(ind_tetr))%anorm(:,ind_normdist)*&
+            &(current_x-tetra_x1(:,ind_tetr)))+tetra_physics(pind(ind_tetr))%dist_ref
           endif
         enddo
 !
@@ -1423,9 +1486,9 @@ enddo
         double precision :: psi_linear
         double precision, dimension(3) :: x
 !
-        psi_linear = tetra_physics(ind_tetr)%Aphi1 + &
-                   & tetra_physics(ind_tetr)%curlA(3)*(x(1)-tetra_physics(ind_tetr)%x1(1)) - &
-                   & tetra_physics(ind_tetr)%curlA(1)*(x(3)-tetra_physics(ind_tetr)%x1(3))
+        psi_linear = tetra_physics(pind(ind_tetr))%Aphi1 + &
+                   & tetra_physics(pind(ind_tetr))%curlA(3)*(x(1)-tetra_x1(1,ind_tetr)) - &
+                   & tetra_physics(pind(ind_tetr))%curlA(1)*(x(3)-tetra_x1(3,ind_tetr))
 !
       end function psi_rphiz
 !
@@ -1445,13 +1508,13 @@ enddo
         ! The metric tensor sqrtg is adapted to the kind of coordinate system.
 !
         !Coordinates at first vertex
-        x1 = tetra_physics(ind_tetr)%x1
+        x1 = tetra_x1(:,ind_tetr)
 !
         !Metric determinants at entering and exit point
         met_det_xenter = metric_determinant(ind_tetr,x_enter)
         met_det_xexit = metric_determinant(ind_tetr,x_exit)
-        dt_dtau = 0.5d0 * ( tetra_physics(ind_tetr)%bmod1*(met_det_xenter + met_det_xexit) &
-                        & + sum(tetra_physics(ind_tetr)%gB * ((x_enter-x1)*met_det_xenter + (x_exit-x1)*met_det_xexit) ) )
+        dt_dtau = 0.5d0 * ( tetra_physics(pind(ind_tetr))%bmod1*(met_det_xenter + met_det_xexit) &
+                        & + sum(tetra_physics(pind(ind_tetr))%gB * ((x_enter-x1)*met_det_xenter + (x_exit-x1)*met_det_xexit) ) )
 !
       end function dt_dtau
 !
@@ -1475,22 +1538,22 @@ enddo
           case(1) !R,Phi,Z --> Cylindrical coordinate system
             metric_determinant = x(1)
           case(2) !s,theta,phi --> Symmetry flux coordinate system
-            x1 = tetra_physics(ind_tetr)%x1
+            x1 = tetra_x1(:,ind_tetr)
 !
             select case(grid_kind)
               case(2) !EFIT
-                metric_determinant = ( (tetra_physics(ind_tetr)%R1+sum(tetra_physics(ind_tetr)%gR*(x-x1)) )**2 * psitor_max ) / &
-                                       & ( (tetra_physics(ind_tetr)%h3_1 + sum(tetra_physics(ind_tetr)%gh3*(x-x1))) * &
-                                       &   (tetra_physics(ind_tetr)%bmod1 + sum(tetra_physics(ind_tetr)%gB*(x-x1))) )
+                metric_determinant = ( (tetra_physics(pind(ind_tetr))%R1+sum(tetra_physics(pind(ind_tetr))%gR*(x-x1)) )**2 * psitor_max ) / &
+                                       & ( (tetra_physics(pind(ind_tetr))%h3_1 + sum(tetra_physics(pind(ind_tetr))%gh3*(x-x1))) * &
+                                       &   (tetra_physics(pind(ind_tetr))%bmod1 + sum(tetra_physics(pind(ind_tetr))%gB*(x-x1))) )
 !
               case(3) !VMEC
-                metric_determinant = tetra_physics(ind_tetr)%sqg1 + sum(tetra_physics(ind_tetr)%gsqg * (x-x1))
+                metric_determinant = tetra_physics(pind(ind_tetr))%sqg1 + sum(tetra_physics(pind(ind_tetr))%gsqg * (x-x1))
 !
               case(5) !analytic circular tokamak: same structure as EFIT, analytic psitor_max
                 psitor_max_ac = 0.5d0 * B0_analytic_circ * a_analytic_circ**2
-                metric_determinant = ( (tetra_physics(ind_tetr)%R1+sum(tetra_physics(ind_tetr)%gR*(x-x1)) )**2 * psitor_max_ac ) / &
-                                       & ( (tetra_physics(ind_tetr)%h3_1 + sum(tetra_physics(ind_tetr)%gh3*(x-x1))) * &
-                                       &   (tetra_physics(ind_tetr)%bmod1 + sum(tetra_physics(ind_tetr)%gB*(x-x1))) )
+                metric_determinant = ( (tetra_physics(pind(ind_tetr))%R1+sum(tetra_physics(pind(ind_tetr))%gR*(x-x1)) )**2 * psitor_max_ac ) / &
+                                       & ( (tetra_physics(pind(ind_tetr))%h3_1 + sum(tetra_physics(pind(ind_tetr))%gh3*(x-x1))) * &
+                                       &   (tetra_physics(pind(ind_tetr))%bmod1 + sum(tetra_physics(pind(ind_tetr))%gB*(x-x1))) )
 !
             end select
         end select
@@ -1523,7 +1586,7 @@ enddo
             neighbour_face = tetra_grid(i)%neighbour_face(j)
 !
             !If opposing normal vectors point in the same direction, tetrahedra overlap
-            if ( sum(tetra_physics(i)%anorm(:,j) * tetra_physics(neighbour_tetra)%anorm(:,neighbour_face)).ge.0.d0) then
+            if ( sum(tetra_physics(pind(i))%anorm(:,j) * tetra_physics(pind(neighbour_tetra))%anorm(:,neighbour_face)).ge.0.d0) then
               !The respective face is not valid anymore
               call set_neighbour_face(i,j,-1) !External setter: tetra_grid(i)%neighbour_face(j) = -1
               !$omp critical
@@ -1555,7 +1618,7 @@ enddo
         double precision,intent(out),optional :: dt_dtau_const
 !
         !Extract value of dt_dtau_const in the first tetrahedron
-        dt_dtau_const = tetra_physics(1)%dt_dtau_const
+        dt_dtau_const = tetra_physics(pind(1))%dt_dtau_const
 !
       end subroutine get_dt_dtau_const_1
 !
@@ -1584,6 +1647,7 @@ enddo
         implicit none
 !
         if (allocated(tetra_physics)) deallocate(tetra_physics)
+        if (allocated(tetra_x1)) deallocate(tetra_x1)
         if (allocated(tetra_skew_coord)) deallocate(tetra_skew_coord)
         if (allocated(hamiltonian_time)) deallocate(hamiltonian_time)
         if (allocated(phi_elec)) deallocate(phi_elec)

@@ -29,7 +29,7 @@ module find_tetra_mod
         use constants, only: pi, eps
         use tetra_grid_mod, only: verts_rphiz, verts_sthetaphi, tetra_grid, ntetr
         use tetra_grid_settings_mod, only: grid_size, grid_kind, n_field_periods
-        use tetra_physics_mod, only: tetra_physics, coord_system
+        use tetra_physics_mod, only: tetra_physics, coord_system, pind, tetra_x1
         use gorilla_settings_mod, only: a_factor, b_factor, c_factor
         !use pusher_tetra_poly_mod, only: normal_distance_func
 !
@@ -228,25 +228,25 @@ print*, 'abc_factor, delta_abc = ', a_factor, b_factor, c_factor, delta_a, delta
             half_diagonal = sqrt(delta_a**2+delta_b**2+delta_c**2)/2 + eps
 !
             !$OMP PARALLEL DEFAULT(NONE) &
-            !$OMP& SHARED(num_hexahedra,entry_counter,box_centres,tetra_physics,equidistant_grid,half_diagonal,num_columns, &
+            !$OMP& SHARED(tetra_x1,num_hexahedra,entry_counter,box_centres,tetra_physics,equidistant_grid,half_diagonal,num_columns, &
             !$OMP& ind_a,ind_b,ind_c,verts_abc,tetra_grid) &
             !$OMP& PRIVATE(i,index_change,k,current_box_centre,m,normalisations,normal_distances)
             !$OMP DO
             do i = 1,num_hexahedra
                 index_change = 0
                 do k = 1,entry_counter(i)
-                    current_box_centre = box_centres(i,:) - tetra_physics(equidistant_grid(i,k+index_change))%x1
+                    current_box_centre = box_centres(i,:) - tetra_x1(:,equidistant_grid(i,k+index_change))
                     do m = 1,4
-                        normalisations(m) = sqrt(tetra_physics(equidistant_grid(i,k+index_change))%anorm(1,m)**2+ &
-                                                 tetra_physics(equidistant_grid(i,k+index_change))%anorm(2,m)**2+ &
-                                                 tetra_physics(equidistant_grid(i,k+index_change))%anorm(3,m)**2)
+                        normalisations(m) = sqrt(tetra_physics(pind(equidistant_grid(i,k+index_change)))%anorm(1,m)**2+ &
+                                                 tetra_physics(pind(equidistant_grid(i,k+index_change)))%anorm(2,m)**2+ &
+                                                 tetra_physics(pind(equidistant_grid(i,k+index_change)))%anorm(3,m)**2)
                     enddo
                     do m = 1,4
                         normal_distances(m) = sum(current_box_centre* & 
-                                                & tetra_physics(equidistant_grid(i,k+index_change))%anorm(:,m)/normalisations(m))
+                                                & tetra_physics(pind(equidistant_grid(i,k+index_change)))%anorm(:,m)/normalisations(m))
                     enddo
                     normal_distances(1) = normal_distances(1) + &
-                                          tetra_physics(equidistant_grid(i,k+index_change))%dist_ref/normalisations(1)
+                                          tetra_physics(pind(equidistant_grid(i,k+index_change)))%dist_ref/normalisations(1)
                     if (any(normal_distances.lt.-half_diagonal)) then
                         equidistant_grid(i,k+index_change:num_columns) = (/equidistant_grid(i,k+index_change+1:num_columns),-1/)
                         entry_counter(i) = entry_counter(i) - 1
@@ -282,7 +282,7 @@ subroutine find_tetra(x,vpar,vperp,ind_tetr_out,iface,sign_t_step_in)
         use gorilla_settings_mod, only: boole_grid_for_find_tetra, b_factor
         use tetra_grid_mod, only : Rmin,Rmax,Zmin,Zmax,ntetr,tetra_grid, verts_rphiz
         use tetra_grid_settings_mod, only: grid_kind, grid_size, n_field_periods, R0_analytic_circ
-        use tetra_physics_mod, only: tetra_physics,cm_over_e,isinside, coord_system
+        use tetra_physics_mod, only: tetra_physics,cm_over_e,isinside, coord_system, pind, tetra_x1
         use pusher_tetra_func_mod, only: pusher_handover2neighbour
         use constants, only: pi,clight,eps
         use supporting_functions_mod, only: logical2integer
@@ -539,15 +539,15 @@ subroutine find_tetra(x,vpar,vperp,ind_tetr_out,iface,sign_t_step_in)
                 do ind_normdist = 1,4 !calculate distances
                     if (ind_normdist .ne. 1) then
                     cur_dist_value(ind_normdist) = &
-                        & sum(tetra_physics(ind_search_tetra)%anorm(:,ind_normdist)*(x-tetra_physics(ind_search_tetra)%x1))
+                        & sum(tetra_physics(pind(ind_search_tetra))%anorm(:,ind_normdist)*(x-tetra_x1(:,ind_search_tetra)))
                     else ! ind_normdist .eq. 1
-                    cur_dist_value(ind_normdist) = sum(tetra_physics(ind_search_tetra)%anorm(:,ind_normdist)*&
-                    &(x-tetra_physics(ind_search_tetra)%x1))+tetra_physics(ind_search_tetra)%dist_ref
+                    cur_dist_value(ind_normdist) = sum(tetra_physics(pind(ind_search_tetra))%anorm(:,ind_normdist)*&
+                    &(x-tetra_x1(:,ind_search_tetra)))+tetra_physics(pind(ind_search_tetra))%dist_ref
                     endif
                 enddo
 !
                 !Check, if particle is in vicinity of a plane (converged on plane)
-                boole_plane_conv = abs(cur_dist_value) .le. (eps*abs(tetra_physics(ind_search_tetra)%dist_ref))
+                boole_plane_conv = abs(cur_dist_value) .le. (eps*abs(tetra_physics(pind(ind_search_tetra))%dist_ref))
                 n_plane_conv = sum(logical2integer(boole_plane_conv),1)
 !
                 if ( n_plane_conv.gt.0 ) then !if it is inside and next to a plane, set iface to the index of where it is 0
@@ -557,7 +557,7 @@ subroutine find_tetra(x,vpar,vperp,ind_tetr_out,iface,sign_t_step_in)
                     vperp2 = vperp**2
 !
                     !Parallel velocity and position
-                    z(1:3) = x-tetra_physics(ind_tetr_out)%x1
+                    z(1:3) = x-tetra_x1(:,ind_tetr_out)
                     z(4) = vpar
 !
                     !Temporary iface
@@ -568,7 +568,7 @@ subroutine find_tetra(x,vpar,vperp,ind_tetr_out,iface,sign_t_step_in)
                     ind_tetr_tried = 0
 !
                     !Compute perpendicular invariant of particle
-                    perpinv=-0.5d0*vperp2/(tetra_physics(ind_tetr_out)%bmod1+sum(tetra_physics(ind_tetr_out)%gb*z(1:3)))
+                    perpinv=-0.5d0*vperp2/(tetra_physics(pind(ind_tetr_out))%bmod1+sum(tetra_physics(pind(ind_tetr_out))%gb*z(1:3)))
                     call initialize_const_motion_rk(perpinv,perpinv**2)
 !
                     !Loop over all possible tetrahedra options
@@ -582,7 +582,7 @@ subroutine find_tetra(x,vpar,vperp,ind_tetr_out,iface,sign_t_step_in)
                         !Write 'tried' tetrahedron in 'memory'-vector
                         ind_tetr_tried(i_tetra_try) = ind_tetr_out
 !
-                        z(1:3) = x-tetra_physics(ind_tetr_out)%x1
+                        z(1:3) = x-tetra_x1(:,ind_tetr_out)
 !
                         call initialize_pusher_tetra_rk_mod(ind_tetr_out,x,iface_new,vpar,dble(sign_t_step))
 !
@@ -595,7 +595,7 @@ subroutine find_tetra(x,vpar,vperp,ind_tetr_out,iface,sign_t_step_in)
                             stop
                         endif
 !
-                        boole_plane_conv_temp = abs(cur_dist_value) .le. (eps*abs(tetra_physics(ind_tetr_out)%dist_ref))
+                        boole_plane_conv_temp = abs(cur_dist_value) .le. (eps*abs(tetra_physics(pind(ind_tetr_out))%dist_ref))
 !
                         !call rk4 at z with dtau = 0 to get the velocity
                         call rk4_step(z,0.d0,dzdtau)

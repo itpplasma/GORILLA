@@ -100,7 +100,7 @@ module tetra_physics_poly_precomp_mod
         subroutine make_precomp_poly1()
 !
             use tetra_grid_mod, only: ntetr
-            use tetra_physics_mod, only: tetra_physics
+            use tetra_physics_mod, only: tetra_physics, pind, ntetr_phys
             use gorilla_settings_mod, only: boole_strong_electric_field
 !
             implicit none
@@ -108,39 +108,39 @@ module tetra_physics_poly_precomp_mod
             integer                                     :: ind_tetr,n
             double precision, dimension(3)              :: n_vec
 !
-            allocate(tetra_physics_poly1(ntetr))
+            allocate(tetra_physics_poly1(ntetr_phys))
 !
             !$OMP PARALLEL &
             !$OMP& DO DEFAULT(NONE) &
-            !$OMP& SHARED(ntetr,tetra_physics,tetra_physics_poly1,boole_strong_electric_field) &
+            !$OMP& SHARED(ntetr_phys,tetra_physics,tetra_physics_poly1,boole_strong_electric_field) &
             !$OMP& PRIVATE(ind_tetr,n,n_vec)
 
             !Loop over all tetrahedra
-            do ind_tetr = 1,ntetr
+            do ind_tetr = 1,ntetr_phys
 !
                 !Loop over all normal vectors
                 do n = 1,4
 !
-                    n_vec(1) = tetra_physics(ind_tetr)%anorm(1,n)
-                    n_vec(2) = tetra_physics(ind_tetr)%anorm(2,n)
-                    n_vec(3) = tetra_physics(ind_tetr)%anorm(3,n)
+                    n_vec(1) = tetra_physics(pind(ind_tetr))%anorm(1,n)
+                    n_vec(2) = tetra_physics(pind(ind_tetr))%anorm(2,n)
+                    n_vec(3) = tetra_physics(pind(ind_tetr))%anorm(3,n)
 !
                     !anorm in amat:
 !
-                    tetra_physics_poly1(ind_tetr)%anorm_in_alpmat(:,n) = &
-                                & matmul(n_vec,tetra_physics(ind_tetr)%alpmat)
+                    tetra_physics_poly1(pind(ind_tetr))%anorm_in_alpmat(:,n) = &
+                                & matmul(n_vec,tetra_physics(pind(ind_tetr))%alpmat)
 !
-                    tetra_physics_poly1(ind_tetr)%anorm_in_betmat(:,n) = &
-                                & matmul(n_vec,tetra_physics(ind_tetr)%betmat)
+                    tetra_physics_poly1(pind(ind_tetr))%anorm_in_betmat(:,n) = &
+                                & matmul(n_vec,tetra_physics(pind(ind_tetr))%betmat)
 !
-                    tetra_physics_poly1(ind_tetr)%anorm_in_betvec(n) = &
-                                & sum(n_vec*tetra_physics(ind_tetr)%curlA)
+                    tetra_physics_poly1(pind(ind_tetr))%anorm_in_betvec(n) = &
+                                & sum(n_vec*tetra_physics(pind(ind_tetr))%curlA)
 
                     if (boole_strong_electric_field) then
-                        tetra_physics_poly1(ind_tetr)%anorm_in_gammat(:,n) = &
-                                & matmul(n_vec,tetra_physics(ind_tetr)%gammat)
-                        tetra_physics_poly1(ind_tetr)%anorm_in_gamvec(n) = &
-                                & sum(n_vec*tetra_physics(ind_tetr)%curlvE)
+                        tetra_physics_poly1(pind(ind_tetr))%anorm_in_gammat(:,n) = &
+                                & matmul(n_vec,tetra_physics(pind(ind_tetr))%gammat)
+                        tetra_physics_poly1(pind(ind_tetr))%anorm_in_gamvec(n) = &
+                                & sum(n_vec*tetra_physics(pind(ind_tetr))%curlvE)
                     endif
 !
                 enddo !(n=1,4)
@@ -157,7 +157,7 @@ module tetra_physics_poly_precomp_mod
         subroutine make_precomp_poly4()
 !
             use tetra_grid_mod, only: ntetr
-            use tetra_physics_mod, only: tetra_physics, cm_over_e
+            use tetra_physics_mod, only: tetra_physics, cm_over_e, pind
             use constants, only: pi,clight
 !
             implicit none
@@ -194,11 +194,11 @@ module tetra_physics_poly_precomp_mod
             !Loop over all tetrahedra
             do ind_tetr = 1,ntetr
 !
-                alpmat = cm_over_e*tetra_physics(ind_tetr)%alpmat
-                spalpmat = cm_over_e*tetra_physics(ind_tetr)%spalpmat
-                betmat = clight*tetra_physics(ind_tetr)%betmat
-                spbetmat = clight*tetra_physics(ind_tetr)%spbetmat
-                bvec = tetra_physics(ind_tetr)%curla
+                alpmat = cm_over_e*tetra_physics(pind(ind_tetr))%alpmat
+                spalpmat = cm_over_e*tetra_physics(pind(ind_tetr))%spalpmat
+                betmat = clight*tetra_physics(pind(ind_tetr))%betmat
+                spbetmat = clight*tetra_physics(pind(ind_tetr))%spbetmat
+                bvec = tetra_physics(pind(ind_tetr))%curla
 !
                 !Define 4x4 matrices alpha, beta and powers
 !
@@ -348,9 +348,9 @@ module tetra_physics_poly_precomp_mod
                 !Loop over all normal vectors
                 do n = 1,4
 !
-                    n_vec(1) = tetra_physics(ind_tetr)%anorm(1,n)
-                    n_vec(2) = tetra_physics(ind_tetr)%anorm(2,n)
-                    n_vec(3) = tetra_physics(ind_tetr)%anorm(3,n)
+                    n_vec(1) = tetra_physics(pind(ind_tetr))%anorm(1,n)
+                    n_vec(2) = tetra_physics(pind(ind_tetr))%anorm(2,n)
+                    n_vec(3) = tetra_physics(pind(ind_tetr))%anorm(3,n)
                     n_vec(4) = 0.d0
 !                
                     !anorm in amat:
@@ -405,16 +405,16 @@ module tetra_physics_poly_precomp_mod
                 enddo !(n=1,4)
 !                
                 !Precomputation of factorized b-vector
-                tetra_physics_poly4(ind_tetr)%b0(1:3) = -clight*tetra_physics(ind_tetr)%gPhixh1
-                tetra_physics_poly4(ind_tetr)%b0(4) = -clight/cm_over_e*tetra_physics(ind_tetr)%gPhixcurlA
+                tetra_physics_poly4(ind_tetr)%b0(1:3) = -clight*tetra_physics(pind(ind_tetr))%gPhixh1
+                tetra_physics_poly4(ind_tetr)%b0(4) = -clight/cm_over_e*tetra_physics(pind(ind_tetr))%gPhixcurlA
 !
-                tetra_physics_poly4(ind_tetr)%b1(1:3) = cm_over_e*tetra_physics(ind_tetr)%curlh
+                tetra_physics_poly4(ind_tetr)%b1(1:3) = cm_over_e*tetra_physics(pind(ind_tetr))%curlh
                 tetra_physics_poly4(ind_tetr)%b1(4) = 0.d0
 !
-                tetra_physics_poly4(ind_tetr)%b2(1:3) = cm_over_e*tetra_physics(ind_tetr)%gBxh1
-                tetra_physics_poly4(ind_tetr)%b2(4) = tetra_physics(ind_tetr)%gBxcurlA
+                tetra_physics_poly4(ind_tetr)%b2(1:3) = cm_over_e*tetra_physics(pind(ind_tetr))%gBxh1
+                tetra_physics_poly4(ind_tetr)%b2(4) = tetra_physics(pind(ind_tetr))%gBxcurlA
 !
-                tetra_physics_poly4(ind_tetr)%b3(1:3) = - 2.d0*clight*tetra_physics(ind_tetr)%curlh
+                tetra_physics_poly4(ind_tetr)%b3(1:3) = - 2.d0*clight*tetra_physics(pind(ind_tetr))%curlh
                 tetra_physics_poly4(ind_tetr)%b3(4) = 0.d0
 !
                 !Precomputation of amat1 in b-vectors
@@ -436,13 +436,13 @@ module tetra_physics_poly_precomp_mod
                     & matmul(tetra_physics_poly4(ind_tetr)%amat1_1,tetra_physics_poly4(ind_tetr)%b3)
 !             
                 !Precomputation of anorm in b-vectors
-                tetra_physics_poly4(ind_tetr)%anorm_in_b0 = [(sum(tetra_physics(ind_tetr)%anorm(:,n) &
+                tetra_physics_poly4(ind_tetr)%anorm_in_b0 = [(sum(tetra_physics(pind(ind_tetr))%anorm(:,n) &
                     & * tetra_physics_poly4(ind_tetr)%b0(1:3)),n=1,4)]
-                tetra_physics_poly4(ind_tetr)%anorm_in_b1 = [(sum(tetra_physics(ind_tetr)%anorm(:,n) &
+                tetra_physics_poly4(ind_tetr)%anorm_in_b1 = [(sum(tetra_physics(pind(ind_tetr))%anorm(:,n) &
                     & * tetra_physics_poly4(ind_tetr)%b1(1:3)),n=1,4)]
-                tetra_physics_poly4(ind_tetr)%anorm_in_b2 = [(sum(tetra_physics(ind_tetr)%anorm(:,n) &
+                tetra_physics_poly4(ind_tetr)%anorm_in_b2 = [(sum(tetra_physics(pind(ind_tetr))%anorm(:,n) &
                     & * tetra_physics_poly4(ind_tetr)%b2(1:3)),n=1,4)]
-                tetra_physics_poly4(ind_tetr)%anorm_in_b3 = [(sum(tetra_physics(ind_tetr)%anorm(:,n) &
+                tetra_physics_poly4(ind_tetr)%anorm_in_b3 = [(sum(tetra_physics(pind(ind_tetr))%anorm(:,n) &
                     & * tetra_physics_poly4(ind_tetr)%b3(1:3)),n=1,4)]
 !
                 !Precomputation of anorm_in_amat1_0 in b-vectors
