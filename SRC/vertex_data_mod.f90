@@ -17,6 +17,8 @@ module vertex_data_mod
 !   (optional)                    delta-f source [cm^-3, eV] (profile_gradients.py)
 !   E_par (optional)              parallel (inductive) electric field E.B/|B| [statV/cm], e.g. from a JOREK
 !                                 snapshot (jorek_e_par.py); drives delta-f via vertex_data_e_par
+!   u_ipar (optional)             parallel ion flow u_i.B/|B| [cm/s] (e.g. from an ion delta-f run); background
+!                                 ion flow seen by electron markers via vertex_data_u_ipar
 !
     use, intrinsic :: iso_fortran_env, only: dp => real64
     use netcdf
@@ -38,9 +40,11 @@ module vertex_data_mod
     logical, public, protected :: boole_source_profiles = .false.
     real(dp), dimension(:), allocatable, public, protected :: E_par_2d
     logical, public, protected :: boole_e_par = .false.
+    real(dp), dimension(:), allocatable, public, protected :: u_ipar_2d
+    logical, public, protected :: boole_u_ipar = .false.
 !
     public :: load_vertex_data, vertex_data_rphiz, vertex_data_profiles, vertex_data_source_profiles, &
-              vertex_data_e_par
+              vertex_data_e_par, vertex_data_u_ipar
 !
 contains
 !
@@ -93,6 +97,8 @@ contains
         end if
         boole_e_par = (nf90_inq_varid(ncid, 'E_par', varid) == nf90_noerr)
         if (boole_e_par) call read_vertex_variable(ncid, 'E_par', E_par_2d)
+        boole_u_ipar = (nf90_inq_varid(ncid, 'u_ipar', varid) == nf90_noerr)
+        if (boole_u_ipar) call read_vertex_variable(ncid, 'u_ipar', u_ipar_2d)
 !
         call check_nc(nf90_close(ncid), 'close '//trim(filename))
 !
@@ -210,17 +216,11 @@ contains
         integer, intent(in) :: ind_tetr
         real(dp), intent(in) :: r, z, v_loop, scale_e_par
         real(dp), intent(out) :: e_par
-        integer :: i_triangle, k(3)
-        real(dp) :: det, l(3)
+        integer :: k(3)
+        real(dp) :: l(3)
         real(dp), parameter :: twopi = 6.283185307179586_dp
 !
-        i_triangle = mod((ind_tetr-1)/3, n_triangles_2d) + 1
-        k = triangles_2d(:, i_triangle)
-        det = (R_2d(k(2))-R_2d(k(1)))*(Z_2d(k(3))-Z_2d(k(1))) - (R_2d(k(3))-R_2d(k(1)))*(Z_2d(k(2))-Z_2d(k(1)))
-        l(2) = ((r-R_2d(k(1)))*(Z_2d(k(3))-Z_2d(k(1))) - (R_2d(k(3))-R_2d(k(1)))*(z-Z_2d(k(1))))/det
-        l(3) = ((R_2d(k(2))-R_2d(k(1)))*(z-Z_2d(k(1))) - (r-R_2d(k(1)))*(Z_2d(k(2))-Z_2d(k(1))))/det
-        l(1) = 1.0_dp - l(2) - l(3)
-!
+        call triangle_weights(ind_tetr, r, z, k, l)
         e_par = 0.0_dp
         if (v_loop /= 0.0_dp) e_par = v_loop/(twopi*r) * sum(l*B_phi_2d(k)/Bmod_2d(k))
         if (scale_e_par /= 0.0_dp) then
@@ -229,6 +229,47 @@ contains
         end if
 !
     end subroutine vertex_data_e_par
+!
+!ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+!
+    subroutine vertex_data_u_ipar(ind_tetr, r, z, scale_u_ipar, u_ipar)
+!
+        ! Parallel ion flow [cm/s] at (r,z) in tetrahedron ind_tetr: scale_u_ipar * u_ipar (file variable),
+        ! barycentric on the triangle. Sign: along B.
+!
+        integer, intent(in) :: ind_tetr
+        real(dp), intent(in) :: r, z, scale_u_ipar
+        real(dp), intent(out) :: u_ipar
+        integer :: k(3)
+        real(dp) :: l(3)
+!
+        if (.not. boole_u_ipar) error stop 'vertex_data_u_ipar: vertex data file has no variable u_ipar'
+        call triangle_weights(ind_tetr, r, z, k, l)
+        u_ipar = scale_u_ipar*sum(l*u_ipar_2d(k))
+!
+    end subroutine vertex_data_u_ipar
+!
+!ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+!
+    subroutine triangle_weights(ind_tetr, r, z, k, l)
+!
+        ! vertex indices k and barycentric weights l of (r,z) on the 2D triangle of tetrahedron ind_tetr
+!
+        integer, intent(in) :: ind_tetr
+        real(dp), intent(in) :: r, z
+        integer, intent(out) :: k(3)
+        real(dp), intent(out) :: l(3)
+        integer :: i_triangle
+        real(dp) :: det
+!
+        i_triangle = mod((ind_tetr-1)/3, n_triangles_2d) + 1
+        k = triangles_2d(:, i_triangle)
+        det = (R_2d(k(2))-R_2d(k(1)))*(Z_2d(k(3))-Z_2d(k(1))) - (R_2d(k(3))-R_2d(k(1)))*(Z_2d(k(2))-Z_2d(k(1)))
+        l(2) = ((r-R_2d(k(1)))*(Z_2d(k(3))-Z_2d(k(1))) - (R_2d(k(3))-R_2d(k(1)))*(z-Z_2d(k(1))))/det
+        l(3) = ((R_2d(k(2))-R_2d(k(1)))*(z-Z_2d(k(1))) - (r-R_2d(k(1)))*(Z_2d(k(2))-Z_2d(k(1))))/det
+        l(1) = 1.0_dp - l(2) - l(3)
+!
+    end subroutine triangle_weights
 !
 !ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
 !
@@ -272,6 +313,8 @@ contains
         boole_source_profiles = .false.
         if (allocated(E_par_2d)) deallocate(E_par_2d)
         boole_e_par = .false.
+        if (allocated(u_ipar_2d)) deallocate(u_ipar_2d)
+        boole_u_ipar = .false.
         n_vertices_2d = 0
         n_triangles_2d = 0
 !
