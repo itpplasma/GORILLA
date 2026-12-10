@@ -9,6 +9,8 @@
     double precision, dimension(nplag)        :: R_lag,Z_lag,sqrtg_lag,bmod_lag,dbmod_dt_lag, &
                                                  dR_dt_lag, dZ_dt_lag
     double precision, dimension(0:nder,nplag) :: coef
+    ! Per-call scratch: thread-private so that threaded callers do not share it.
+    !$OMP THREADPRIVATE(R_lag,Z_lag,sqrtg_lag,bmod_lag,dbmod_dt_lag,dR_dt_lag,dZ_dt_lag,coef)
     double precision, dimension(:),     allocatable :: rbeg,rsmall,qsaf,psisurf,phitor
     double precision, dimension(:,:,:), allocatable :: R_st,Z_st,bmod_st,sqgnorm_st
   end module magdata_in_symfluxcoor_mod

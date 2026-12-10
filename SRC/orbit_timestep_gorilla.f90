@@ -21,12 +21,12 @@ module orbit_timestep_gorilla_mod
 !
             use supporting_functions_mod, only: bmod_func, vperp_func
             use pusher_tetra_rk_mod, only: pusher_tetra_rk,initialize_const_motion_rk
-            use pusher_tetra_poly_mod, only: pusher_tetra_poly,initialize_const_motion_poly
+            use pusher_tetra_poly_mod, only: pusher_tetra_poly,initialize_const_motion_poly,pusher_root_failure
             use tetra_physics_poly_precomp_mod , only: make_precomp_poly_perpinv, initialize_boole_precomp_poly_perpinv, &
                 & alloc_precomp_poly_perpinv
             use tetra_physics_mod, only: tetra_physics,particle_charge,particle_mass, tetra_x1
             !use tetra_grid_mod, only: ntetr
-            use gorilla_settings_mod, only: ipusher, poly_order
+            use gorilla_settings_mod, only: ipusher, poly_order, boole_relocate_after_pusher_failure
             use find_tetra_mod, only: find_tetra
 !
             implicit none
@@ -48,6 +48,9 @@ module orbit_timestep_gorilla_mod
             integer                                         :: stagnant_handovers
             integer,parameter                               :: max_stagnant_handovers=128
             double precision                                :: previous_t_remain
+            double precision, dimension(3)                  :: x_before
+            double precision                                :: vpar_before
+            logical                                         :: relocated_in_place
 !
             !If orbit_timestep is called for the first time without grid position
             if(.not.boole_initialized) then
@@ -103,6 +106,7 @@ module orbit_timestep_gorilla_mod
             !Logical for handling time integration
             boole_t_finished = .false.
             stagnant_handovers=0
+            relocated_in_place=.false.
 !
             ind_tetr_last = ind_tetr
             !Loop for tetrahedron pushings until t_step is reached
@@ -123,6 +127,8 @@ module orbit_timestep_gorilla_mod
 !
                 !Save vpar for the computation of the parallel adiabatic invariant
                 vpar_save = vpar
+                x_before = x
+                vpar_before = vpar
 !  
                 !t_remain (in) ... remaining time until t_step is finished
                 !t_pass (out) ... time to pass the tetrahdron
@@ -138,6 +144,23 @@ module orbit_timestep_gorilla_mod
 !
                 previous_t_remain=t_remain
                 t_remain = t_remain - t_pass
+                if(t_pass.ne.0.d0) relocated_in_place=.false.
+                ! Opt-in: a root-search failure left the marker unmoved (same position, parallel
+                ! velocity and time). Near a mesh edge the cell sequence can reach a cell that
+                ! does not contain the position (sliver faces), so locate the cell that does and
+                ! continue from it; perpinv is unchanged. Once per position without progress:
+                ! a second failure there is reported as a loss.
+                if(ind_tetr.eq.-1.and.boole_relocate_after_pusher_failure.and.ipusher.eq.2.and. &
+                   .not.relocated_in_place) then
+                    if(pusher_root_failure.and.t_pass.eq.0.d0.and.all(x.eq.x_before).and.vpar.eq.vpar_before) then
+                        relocated_in_place=.true.
+                        call find_tetra(x,vpar,vperp_func(x-tetra_x1(:,ind_tetr_save),perpinv,ind_tetr_save), &
+                                        ind_tetr,iface,int(sign(1.d0,t_step)))
+                        print *, 'Warning: pusher failure; marker relocated at unchanged position', &
+                                 ind_tetr_save,ind_tetr
+                        if(ind_tetr.eq.-1) iface=-1
+                    endif
+                endif
                 ! Incident-edge transfers may use zero physical time. Bound
                 ! non-progress through neighbouring cells rather than allow a
                 ! numerical cycle; the caller can retain the failed state.
