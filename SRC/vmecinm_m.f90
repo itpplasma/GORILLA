@@ -61,7 +61,9 @@ module vmecin_mod
   endif
 !
   call nc_get(ncid, 'phi', phi)
-  phi = phi/(2*pi)  ! added by Christopher Albert, 2019-09-16 for correct normalization
+  ! The VMEC (s, theta, zeta) chart is left-handed (signgs = -1), so B^zeta = (dA_theta/ds)/sqrt(g)
+  ! with sqrt(g) < 0 needs A_theta = -Phi_tor/(2 pi), as in libneo.
+  phi = -phi/(2*pi)
 !
   flux=phi(kparb)
   flux=flux*fac_b*fac_r**2
