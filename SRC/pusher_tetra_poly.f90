@@ -59,6 +59,9 @@ module pusher_tetra_poly_mod
     ! coplanar sliver faces with different tilts toward R). Used only for the
     ! zero-time outward transfer at the unchanged entry point.
     double precision                    :: inherited_face_roundoff = 0.d0
+    ! Set when the last pusher_tetra_poly call removed the marker because no exit root was
+    ! found; position, parallel velocity and time are then those of the call's input.
+    logical, public, protected          :: pusher_root_failure = .false.
     double precision,parameter          :: eps_tau = 100.d0
 !
     !Highest supported polynomial order (z_series_coef provides coefficients up to 4th order).
@@ -71,7 +74,7 @@ module pusher_tetra_poly_mod
 !
     !$OMP THREADPRIVATE(ind_tetr,iphys_tetr,iface_init,perpinv,perpinv2,dt_dtau_const,bmod0,t_remain,x_init,  &
     !$OMP& z_init,k1,k3,vmod0,tau_steps_list,intermediate_z0_list,number_of_integration_steps,sign_rhs, &
-    !$OMP& inherited_face_roundoff)
+    !$OMP& inherited_face_roundoff,pusher_root_failure)
 !
     public :: pusher_tetra_poly,initialize_const_motion_poly, &
         & Quadratic_Solver2, Cubic_Solver, Quartic_Solver,analytic_integration_without_precomp, &
@@ -242,6 +245,7 @@ endif
             ! trajectory is committed, no physical time has been traversed.
             ! Define this OUT value even on the early particle-loss returns.
             t_pass = 0.d0
+            pusher_root_failure = .false.
             call initialize_pusher_tetra_poly(ind_tetr_inout,x,iface,vpar,t_remain_in)
 !
             !Defined results for an early return (particle removed)
@@ -425,6 +429,7 @@ if(diag_pusher_tetry_poly) print *, 'boole_face_correct',boole_face_correct
                 if(.not.boole_analytical_approx) then
                     print *, 'Error: No analytical solution exists.'
                     ind_tetr_inout = -1
+                    pusher_root_failure = .true.
                     iface = -1
                     call manage_intermediate_steps_arrays(1)
                     if(present(boole_pusher_failed)) boole_pusher_failed = .true.
@@ -483,6 +488,7 @@ if(diag_pusher_tetry_poly) print*, 'Called Troubleshooting'
                     if(.not.boole_trouble_shooting) then
                         print *, 'Error: Trouble shooting failed. Remove particle.'
                         ind_tetr_inout = -1
+                        pusher_root_failure = .true.
                         iface = -1
                         t_pass = 0.d0
                         call manage_intermediate_steps_arrays(1)
@@ -664,6 +670,7 @@ endif
                     if(.not.boole_trouble_shooting) then
                         print *, 'Error: Trouble shooting failed. Remove particle.'
                         ind_tetr_inout = -1
+                        pusher_root_failure = .true.
                         iface = -1
                         ! The candidate t_pass above belongs to an uncommitted
                         ! trial z; x/vpar still describe the input point.
@@ -896,6 +903,7 @@ if(diag_pusher_tetry_poly)  print *, 'Error: Tau is out of safety boundary'
         if(.not.boole_analytical_approx) then
             print *, 'Error in prolonged trajectory: No analytical solution exists.'
             ind_tetr_inout = -1
+            pusher_root_failure = .true.
             iface = -1
             call manage_intermediate_steps_arrays(1)
             return

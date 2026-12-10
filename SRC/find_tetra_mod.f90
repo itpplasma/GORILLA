@@ -11,6 +11,12 @@ module find_tetra_mod
 !
     public :: grid_for_find_tetra, find_tetra, deallocate_find_tetra_arrays
 !
+    ! Optional start cell for find_tetra on field-aligned EFIT meshes (grid_kind 2, cylindrical
+    ! coordinates, no search grid): walk from it towards x through face neighbours instead of
+    ! scanning a toroidal slice. 0 disables; set by the caller per thread.
+    integer, public :: find_tetra_hint = 0
+    !$OMP THREADPRIVATE(find_tetra_hint)
+!
     integer, dimension(:,:), allocatable           :: equidistant_grid
     integer, dimension(:), allocatable             :: entry_counter
     logical                                        :: boole_axi_symmetry
@@ -317,7 +323,7 @@ subroutine find_tetra(x,vpar,vperp,ind_tetr_out,iface,sign_t_step_in)
         ! and of its radial/poloidal neighbours (straight chords vs. circles)
         integer, parameter :: n_cand_ac = 6*5*3
         integer :: cand_ac(n_cand_ac), jr_ac, jz_ac, kr_ac, kz_ac, n_ok_ac, k6_ac
-        logical :: use_cand_ac
+        logical :: use_cand_ac, hinted
         real(dp), dimension(4):: cur_dist_value, z
         real(dp), dimension(3) :: x_save
         real(dp), dimension(4)   :: dzdtau
@@ -337,8 +343,14 @@ subroutine find_tetra(x,vpar,vperp,ind_tetr_out,iface,sign_t_step_in)
         numerical_corr_plus = 0
         numerical_corr_minus = 0
         use_cand_ac = .false.
+        use_grid = .false.
+        hinted = .false.
+        if (find_tetra_hint.gt.0 .and. grid_kind.eq.2 .and. coord_system.eq.1 .and. .not.boole_grid_for_find_tetra) then
+            call walk_to_tetra(find_tetra_hint, hinted)
+        endif
 !
         !Calculation of search domain depending on grid_kind
+        if (.not.hinted) then
         select case(grid_kind)
             case(1) !rectangular grid - built by make_grid_rect in (R,phi,Z)
 !
@@ -516,6 +528,7 @@ subroutine find_tetra(x,vpar,vperp,ind_tetr_out,iface,sign_t_step_in)
                     ntetr_searched = ntetr_in_plane*(1+numerical_corr_plus+numerical_corr_minus)
                 endif
         end select
+        endif
 !
         !search tetrahedra one by one 
         do i = 1,ntetr_searched
@@ -693,6 +706,47 @@ subroutine find_tetra(x,vpar,vperp,ind_tetr_out,iface,sign_t_step_in)
             ! print*, 'x = ', x
             return
         endif
+!
+    contains
+!
+        subroutine walk_to_tetra(start, found)
+            ! Walk from start through the face with the most negative normal distance until all
+            ! four distances are non-negative within roundoff. Candidates: that cell and its face
+            ! neighbours (points on a face are resolved by the plane-convergence logic below).
+            ! Fails (found = .false.) at a mesh boundary, a periodic phi face or after 4096 steps.
+            integer, intent(in) :: start
+            logical, intent(out) :: found
+            integer :: cell, step, f, next
+            real(dp) :: dist(4), tol
+            found = .false.
+            cell = start
+            do step = 1, 4096
+                do f = 1, 4
+                    dist(f) = sum(tetra_physics(pind(cell))%anorm(:,f)*(x-tetra_x1(:,cell)))
+                enddo
+                dist(1) = dist(1) + tetra_physics(pind(cell))%dist_ref
+                tol = 1.d-10*abs(tetra_physics(pind(cell))%dist_ref)
+                if (all(dist.ge.-tol)) then
+                    n_ok_ac = 1
+                    cand_ac(1) = cell
+                    do f = 1, 4
+                        next = tetra_grid(cell)%neighbour_tetr(f)
+                        if (next.le.0) cycle
+                        n_ok_ac = n_ok_ac + 1
+                        cand_ac(n_ok_ac) = next
+                    enddo
+                    use_cand_ac = .true.
+                    ntetr_searched = n_ok_ac
+                    found = .true.
+                    return
+                endif
+                f = minloc(dist,1)
+                next = tetra_grid(cell)%neighbour_tetr(f)
+                if (next.le.0) return
+                if (tetra_grid(cell)%neighbour_perbou_phi(f).ne.0) return
+                cell = next
+            enddo
+        end subroutine walk_to_tetra
 !
     end subroutine find_tetra
 !
