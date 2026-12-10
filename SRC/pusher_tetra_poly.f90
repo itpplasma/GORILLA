@@ -226,6 +226,10 @@ endif
             integer                                               :: i_step_root
             double precision                                      :: t_remain_new, normal_velocity_function
 !
+            ! Failed root searches return the unchanged input x/vpar. Until a
+            ! trajectory is committed, no physical time has been traversed.
+            ! Define this OUT value even on the early particle-loss returns.
+            t_pass = 0.d0
             call initialize_pusher_tetra_poly(ind_tetr_inout,x,iface,vpar,t_remain_in)
 !
             !Defined results for an early return (particle removed)
@@ -468,6 +472,7 @@ if(diag_pusher_tetry_poly) print*, 'Called Troubleshooting'
                         print *, 'Error: Trouble shooting failed. Remove particle.'
                         ind_tetr_inout = -1
                         iface = -1
+                        t_pass = 0.d0
                         call manage_intermediate_steps_arrays(1)
                         if(present(boole_pusher_failed)) boole_pusher_failed = .true.
                         return
@@ -644,6 +649,9 @@ endif
                         print *, 'Error: Trouble shooting failed. Remove particle.'
                         ind_tetr_inout = -1
                         iface = -1
+                        ! The candidate t_pass above belongs to an uncommitted
+                        ! trial z; x/vpar still describe the input point.
+                        t_pass = 0.d0
                         call manage_intermediate_steps_arrays(1)
                         if(present(boole_pusher_failed)) boole_pusher_failed = .true.
                         return
