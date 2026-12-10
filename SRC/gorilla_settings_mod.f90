@@ -85,6 +85,10 @@
     ! Store per-tetrahedron physics for one toroidal slice (axisymmetric fields only;
     ! see tetra_physics_mod: boole_slice_storage, pind). Default: one entry per tetrahedron.
     logical, public, protected :: boole_axisymmetric_storage = .false.
+    ! Polynomial pusher only: after a root-search failure that left position, parallel
+    ! velocity and time unchanged, locate the cell containing that position (find_tetra)
+    ! once and continue, instead of reporting the marker as lost. Default: lost.
+    logical, public, protected :: boole_relocate_after_pusher_failure = .false.
 !
     !Mass and charge numbers (units of amp and echarge) for ispecies=5; ignored otherwise
     double precision, public, protected :: species_mass_number = 0.d0
@@ -124,7 +128,7 @@
                         & boole_strong_electric_field, boole_save_electric, filename_electric_field, filename_electric_drift, &
                         & er_profile_file, er_equil_mapping_file, &
                         & boole_pert_from_mephit, boole_magnetic_drift, boole_axisymmetric_storage, &
-                        & species_mass_number, species_charge_number
+                        & boole_relocate_after_pusher_failure, species_mass_number, species_charge_number
 !
     public :: load_gorilla_inp,set_eps_Phi, optional_quantities_type
 !
