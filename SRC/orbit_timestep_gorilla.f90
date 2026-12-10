@@ -24,7 +24,7 @@ module orbit_timestep_gorilla_mod
             use pusher_tetra_poly_mod, only: pusher_tetra_poly,initialize_const_motion_poly
             use tetra_physics_poly_precomp_mod , only: make_precomp_poly_perpinv, initialize_boole_precomp_poly_perpinv, &
                 & alloc_precomp_poly_perpinv
-            use tetra_physics_mod, only: tetra_physics,particle_charge,particle_mass
+            use tetra_physics_mod, only: tetra_physics,particle_charge,particle_mass, tetra_x1
             !use tetra_grid_mod, only: ntetr
             use gorilla_settings_mod, only: ipusher, poly_order
             use find_tetra_mod, only: find_tetra
@@ -78,7 +78,7 @@ module orbit_timestep_gorilla_mod
             vperp2 = vperp**2
 !
             !Compute relative particle position
-            z_save = x-tetra_physics(ind_tetr)%x1
+            z_save = x-tetra_x1(:,ind_tetr)
 !
             !Compute perpendicular invariant of particle
             perpinv=-0.5d0*vperp2/bmod_func(z_save,ind_tetr)
@@ -193,7 +193,7 @@ module orbit_timestep_gorilla_mod
             use gorilla_settings_mod, only: eps_Phi,coord_system,ispecies,boole_grid_for_find_tetra, &
                                             & species_mass_number,species_charge_number
             use tetra_grid_mod, only: make_tetra_grid
-            use tetra_physics_mod, only: make_tetra_physics,check_tetra_overlaps,cm_over_e,particle_charge,particle_mass
+            use tetra_physics_mod, only: make_tetra_physics,check_tetra_overlaps,cm_over_e,particle_charge,particle_mass, tetra_x1
             use tetra_physics_poly_precomp_mod, only: make_precomp_poly
             use tetra_grid_settings_mod, only: grid_kind
             use find_tetra_mod, only: grid_for_find_tetra
@@ -325,7 +325,7 @@ module orbit_timestep_gorilla_mod
             !In the case of a periodic coordinate, a modulo operation can optionally be performed.
 !
             use gorilla_settings_mod, only: boole_periodic_relocation
-            use tetra_physics_mod, only: coord_system
+            use tetra_physics_mod, only: coord_system, tetra_x1
             use tetra_grid_settings_mod, only: sfc_s_min,sfc_s_max,n_field_periods
             use constants, only: pi
 !
