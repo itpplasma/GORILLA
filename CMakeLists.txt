@@ -121,4 +121,15 @@ add_test(NAME efit_grid
   WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/efit_grid)
 set_tests_properties(efit_grid PROPERTIES PASS_REGULAR_EXPRESSION "PASS" FAIL_REGULAR_EXPRESSION "FAIL:")
 
+# vmec_field orientation: B^varphi against VMEC bsupvmnc of the test equilibrium (signgs = -1)
+add_executable(test_vmec_field_orientation_driver.x
+  SRC/TESTS/test_vmec_field_orientation_driver.f90
+)
+target_link_libraries(test_vmec_field_orientation_driver.x GORILLA netcdff netcdf lapack)
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/vmec_field_orientation)
+add_test(NAME vmec_field_orientation
+  COMMAND test_vmec_field_orientation_driver.x ${CMAKE_CURRENT_SOURCE_DIR}
+  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/vmec_field_orientation)
+set_tests_properties(vmec_field_orientation PROPERTIES PASS_REGULAR_EXPRESSION "PASS" FAIL_REGULAR_EXPRESSION "FAIL:")
+
 message(${CMAKE_HOST_SYSTEM_PROCESSOR})
