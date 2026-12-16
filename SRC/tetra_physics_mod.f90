@@ -385,8 +385,8 @@
           case(1) !RphiZ --> Cylindrical coordinate system
 !
             if (grid_kind.eq.7) then
-              !Vertices of all toroidal slices are copies of the 2d-plane
-              call vertex_data_rphiz(mod(iv-1,n_vertices_2d)+1, &
+              !Vertices of all toroidal slices are copies of the 2d-plane (toroidal harmonics are summed at phi)
+              call vertex_data_rphiz(mod(iv-1,n_vertices_2d)+1, verts_rphiz(2,iv), &
                               & A_x1(iv),A_x2(iv),A_x3(iv),h_x1(iv),h_x2(iv),h_x3(iv),Bmod(iv),phi_elec_vertex)
               Bmod(iv) = Bmod(iv)*bmod_multiplier
             else

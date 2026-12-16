@@ -480,7 +480,8 @@ subroutine make_grid_aligned(grid_size,efit_vmec,n_field_periods)
     !The mesh label at the vertices (constant along the poloidal mesh lines) orients the prisms.
 !
     use circular_mesh_SOLEDGE3X_EIRENE, only : calc_mesh_from_triangles, create_points_from_knots
-    use vertex_data_mod, only: load_vertex_data, triangles_2d, R_2d, Z_2d, mesh_label_2d
+    use vertex_data_mod, only: load_vertex_data, triangles_2d, R_2d, Z_2d, mesh_label_2d, n_modes_2d, toroidal_mode_2d
+    use tetra_grid_settings_mod, only: n_field_periods
 !
     implicit none
 !
@@ -492,6 +493,12 @@ subroutine make_grid_aligned(grid_size,efit_vmec,n_field_periods)
     nphi = grid_size(2)
 !
     call load_vertex_data(filename)
+    if (n_modes_2d > 0) then
+      if (any(mod(toroidal_mode_2d, n_field_periods) /= 0)) then
+        print *, 'Error: toroidal modes of the vertex data are not periodic in the', n_field_periods, 'field periods'
+        error stop 'make_grid_vertex_data: set n_field_periods = 1 for this 3D field'
+      end if
+    end if
     call create_points_from_knots(R_2d, Z_2d, nphi, verts_rphiz, verts_per_slice)
 !
     nvert = verts_per_slice*nphi

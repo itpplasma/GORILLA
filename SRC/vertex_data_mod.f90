@@ -19,6 +19,10 @@ module vertex_data_mod
 !                                 snapshot (jorek_e_par.py); drives delta-f via vertex_data_e_par
 !   u_ipar (optional)             parallel ion flow u_i.B/|B| [cm/s] (e.g. from an ion delta-f run); background
 !                                 ion flow seen by electron markers via vertex_data_u_ipar
+!   toroidal_mode(n_modes),       non-axisymmetric part of A and B (optional): with the variables above as n = 0 part,
+!   A_R_cos, A_R_sin, ...         X(phi) = X + sum_n [X_cos(n) cos(n phi) + X_sin(n) sin(n phi)] at every vertex,
+!   B_Z_cos, B_Z_sin              X = A_R, A_phi, A_Z, B_R, B_phi, B_Z. Bmod then follows from the summed B.
+!                                 Profiles, E_par and u_ipar stay axisymmetric.
 !
     use, intrinsic :: iso_fortran_env, only: dp => real64
     use netcdf
@@ -42,6 +46,11 @@ module vertex_data_mod
     logical, public, protected :: boole_e_par = .false.
     real(dp), dimension(:), allocatable, public, protected :: u_ipar_2d
     logical, public, protected :: boole_u_ipar = .false.
+    !Toroidal harmonics (n > 0): component (A_R, A_phi, A_Z, B_R, B_phi, B_Z), vertex, mode
+    integer, public, protected :: n_modes_2d = 0
+    integer, dimension(:), allocatable, public, protected :: toroidal_mode_2d
+    real(dp), dimension(:,:,:), allocatable, protected :: harmonics_cos_2d, harmonics_sin_2d
+    character(len=5), dimension(6), parameter :: harmonic_names = ['A_R  ', 'A_phi', 'A_Z  ', 'B_R  ', 'B_phi', 'B_Z  ']
 !
     public :: load_vertex_data, vertex_data_rphiz, vertex_data_profiles, vertex_data_source_profiles, &
               vertex_data_e_par, vertex_data_u_ipar
@@ -99,6 +108,7 @@ contains
         if (boole_e_par) call read_vertex_variable(ncid, 'E_par', E_par_2d)
         boole_u_ipar = (nf90_inq_varid(ncid, 'u_ipar', varid) == nf90_noerr)
         if (boole_u_ipar) call read_vertex_variable(ncid, 'u_ipar', u_ipar_2d)
+        call read_harmonics(ncid)
 !
         call check_nc(nf90_close(ncid), 'close '//trim(filename))
 !
@@ -109,17 +119,22 @@ contains
 !
         print *, 'Vertex data: loaded ', n_vertices_2d, ' vertices and ', n_triangles_2d, &
                  ' triangles from ', trim(filename)
+        if (n_modes_2d > 0) print *, 'Vertex data: 3D field with toroidal modes n = ', toroidal_mode_2d
 !
     end subroutine load_vertex_data
 !
 !ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
 !
-    subroutine vertex_data_rphiz(iv_2d, A_r, A_phi, A_z, B_r, B_phi, B_z, bmod, phi_elec)
+    subroutine vertex_data_rphiz(iv_2d, phi, A_r, A_phi, A_z, B_r, B_phi, B_z, bmod, phi_elec)
 !
+        ! Field data of 2D vertex iv_2d at the toroidal angle phi (only used if the file has toroidal harmonics).
         ! Same output convention as vector_potential_rphiz: B_phi is the covariant component R*B_phi.
 !
         integer, intent(in) :: iv_2d
+        real(dp), intent(in) :: phi
         real(dp), intent(out) :: A_r, A_phi, A_z, B_r, B_phi, B_z, bmod, phi_elec
+        real(dp) :: added(6)
+        integer :: m
 !
         A_r = A_R_2d(iv_2d)
         A_phi = A_phi_2d(iv_2d)
@@ -129,6 +144,21 @@ contains
         B_z = B_Z_2d(iv_2d)
         bmod = Bmod_2d(iv_2d)
         phi_elec = Phi_2d(iv_2d)
+!
+        if (n_modes_2d == 0) return
+!
+        added = 0.0_dp
+        do m = 1, n_modes_2d
+            added = added + harmonics_cos_2d(:, iv_2d, m)*cos(toroidal_mode_2d(m)*phi) &
+                          + harmonics_sin_2d(:, iv_2d, m)*sin(toroidal_mode_2d(m)*phi)
+        end do
+        A_r = A_r + added(1)
+        A_phi = A_phi + added(2)
+        A_z = A_z + added(3)
+        B_r = B_r + added(4)
+        B_phi = B_phi + added(5)*R_2d(iv_2d)
+        B_z = B_z + added(6)
+        bmod = sqrt(B_r**2 + (B_phi/R_2d(iv_2d))**2 + B_z**2)
 !
     end subroutine vertex_data_rphiz
 !
@@ -288,6 +318,36 @@ contains
 !
 !ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
 !
+    subroutine read_harmonics(ncid)
+!
+        ! Optional toroidal harmonics of A and B (3D field)
+!
+        integer, intent(in) :: ncid
+        integer :: varid, dimid, i
+        real(dp), dimension(:,:), allocatable :: values
+!
+        if (nf90_inq_varid(ncid, 'toroidal_mode', varid) /= nf90_noerr) return
+        call check_nc(nf90_inq_dimid(ncid, 'n_modes', dimid), 'find dimension n_modes')
+        call check_nc(nf90_inquire_dimension(ncid, dimid, len=n_modes_2d), 'read dimension n_modes')
+        allocate(toroidal_mode_2d(n_modes_2d), values(n_vertices_2d, n_modes_2d))
+        allocate(harmonics_cos_2d(6, n_vertices_2d, n_modes_2d), harmonics_sin_2d(6, n_vertices_2d, n_modes_2d))
+        call check_nc(nf90_get_var(ncid, varid, toroidal_mode_2d), 'read variable toroidal_mode')
+        if (minval(toroidal_mode_2d) < 1) error stop 'vertex_data_mod: toroidal_mode must be > 0'
+        do i = 1, 6
+            call check_nc(nf90_inq_varid(ncid, trim(harmonic_names(i))//'_cos', varid), &
+                          'find variable '//trim(harmonic_names(i))//'_cos')
+            call check_nc(nf90_get_var(ncid, varid, values), 'read variable '//trim(harmonic_names(i))//'_cos')
+            harmonics_cos_2d(i, :, :) = values
+            call check_nc(nf90_inq_varid(ncid, trim(harmonic_names(i))//'_sin', varid), &
+                          'find variable '//trim(harmonic_names(i))//'_sin')
+            call check_nc(nf90_get_var(ncid, varid, values), 'read variable '//trim(harmonic_names(i))//'_sin')
+            harmonics_sin_2d(i, :, :) = values
+        end do
+!
+    end subroutine read_harmonics
+!
+!ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+!
     subroutine check_nc(status, operation)
 !
         integer, intent(in) :: status
@@ -315,6 +375,8 @@ contains
         boole_e_par = .false.
         if (allocated(u_ipar_2d)) deallocate(u_ipar_2d)
         boole_u_ipar = .false.
+        if (allocated(toroidal_mode_2d)) deallocate(toroidal_mode_2d, harmonics_cos_2d, harmonics_sin_2d)
+        n_modes_2d = 0
         n_vertices_2d = 0
         n_triangles_2d = 0
 !

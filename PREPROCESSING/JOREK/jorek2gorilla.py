@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Convert an axisymmetric JOREK model-711 restart into a GORILLA vertex-data file.
+"""Convert a JOREK model-711 restart (2D or 3D) into a GORILLA vertex-data file.
 
 The poloidal plane is triangulated by subdividing every JOREK Bezier element
 n_div x n_div times in its local coordinates (s,t) and splitting each
@@ -24,6 +24,9 @@ Conventions of the output file (GORILLA conventions):
     grid-scale noise in the dynamic part of R B_phi (localised at the Bezier
     nodes) that creates spurious local |B| minima trapping guiding centres.
     Both B_phi and A_Z use the same F(psi_N), so B = curl A holds.
+  * 3D restarts: the variables above hold the n = 0 part (psi_N is the n = 0
+    flux, n, T_i, T_e and the velocities are n = 0).  The n > 0 parts of A and B
+    are added as cos/sin harmonics per vertex (see toroidal_harmonics.py).
 """
 
 from __future__ import annotations
@@ -43,6 +46,7 @@ from profile_gradients import fit_profile, psi_normalised
 from scipy.interpolate import RegularGridInterpolator
 from scipy.io import netcdf_file
 from scipy.spatial import cKDTree
+from toroidal_harmonics import toroidal_harmonics
 
 CM_PER_M = 1.0e2
 GAUSS_PER_TESLA = 1.0e4
@@ -266,7 +270,7 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def write_netcdf(path, vertices, triangles, attributes):
+def write_netcdf(path, vertices, triangles, attributes, modes=(), harmonics=None):
     with netcdf_file(path, "w", version=2) as nc:
         nc.createDimension("n_vertices", len(vertices["R"][0]))
         nc.createDimension("n_triangles", len(triangles))
@@ -279,6 +283,16 @@ def write_netcdf(path, vertices, triangles, attributes):
             variable[:] = data
             variable.units = units
             variable.description = description
+        if len(modes):
+            nc.createDimension("n_modes", len(modes))
+            variable = nc.createVariable("toroidal_mode", "i4", ("n_modes",))
+            variable[:] = modes
+            variable.description = "toroidal mode numbers n > 0; field = n=0 part + sum_n cos(n phi) X_cos + sin(n phi) X_sin"
+            for name, (data, units, description) in harmonics.items():
+                variable = nc.createVariable(name, "f8", ("n_modes", "n_vertices"))
+                variable[:] = data
+                variable.units = units
+                variable.description = description
         for name, value in attributes.items():
             setattr(nc, name, value)
 
@@ -297,8 +311,11 @@ def main() -> None:
     parser.add_argument(
         "--n0-only",
         action="store_true",
-        help="use only the n=0 part of a 3D restart (otherwise n_tor must be 1)",
+        help="use only the n=0 part of a 3D restart",
     )
+    parser.add_argument("--n-max", type=int, default=99, help="largest toroidal mode number kept from a 3D restart (default: all)")
+    parser.add_argument("--potential-eps", type=float, default=0.1,
+                        help="weight [1/m] of the |A_n|^2 term that fixes the gauge of the n > 0 potential (default 0.1)")
     parser.add_argument("--fine-div", type=int, default=8, help="subdivisions of the mesh used for R B_phi (default 8)")
     parser.add_argument("--grid", type=int, nargs=2, default=(1000, 1400), metavar=("NR", "NZ"),
                         help="rectangular grid for integrating B_phi (default 1000 1400)")
@@ -317,8 +334,6 @@ def main() -> None:
     reader = import_reader(args.reader_dir)
 
     restart = reader.load_restart(args.restart)
-    if restart["n_tor"] > 1 and not args.n0_only:
-        sys.exit(f"{args.restart} has n_tor={restart['n_tor']}; use --n0-only for its axisymmetric part")
     fourier_basis = (np.eye(restart["n_tor"])[0], np.zeros(restart["n_tor"]))
     with h5py.File(args.restart, "r") as h5:
         F_ref = float(h5["F0"][0]) if "F0" in h5 else float(restart["fprof_eq"][0, 0])
@@ -398,6 +413,19 @@ def main() -> None:
     B_phi = -F_vertex / R
     report = curl_check(R, Z, triangles, A_R, A_phi, A_Z, B_R, B_phi, B_Z)
 
+    modes, harmonics = np.array([], dtype=np.int32), {}
+    if restart["n_tor"] > 1 and not args.n0_only and args.n_max >= restart["n_period"]:
+        psin, _, _, _ = psi_normalised(averaged["A3/psi"], mesh_label)
+        modes, raw = toroidal_harmonics(reader, restart, args.n_div, args.n_max, args.potential_eps,
+                                        local_samples(args.n_div), vertex_of_sample, R, Z, AXIS_OFFSET_S, psin)
+        scales = {"A_R": (CM_PER_M, "G cm"), "A_Z": (CM_PER_M, "G cm"), "A_phi": (CM_PER_M**2, "G cm^2"),
+                  "B_R": (1.0, "G"), "B_Z": (1.0, "G"), "B_phi": (1.0, "G")}
+        for name, pair in raw.items():
+            kind = "covariant vector potential" if name[0] == "A" else "physical magnetic field"
+            for data, part in zip(pair, ("cos", "sin")):
+                harmonics[f"{name}_{part}"] = (data * GAUSS_PER_TESLA * scales[name][0], scales[name][1],
+                                               f"{part}(n phi) amplitude of {name} ({kind}, right-handed phi)")
+
     density = averaged["rho"] * si_scale["rho"] / CM_PER_M**3
     vertices = {
         "R": (R * CM_PER_M, "cm", "major radius"),
@@ -425,7 +453,7 @@ def main() -> None:
                    "initial equilibrium flux, same sign convention as A_phi"),
     }
     attributes = {
-        "title": "JOREK model-711 axisymmetric field on a triangular mesh for GORILLA",
+        "title": "JOREK model-711 field on a triangular mesh for GORILLA",
         "source_file": str(args.restart.resolve()),
         "source_sha256": sha256(args.restart),
         "source_step": restart["step"],
@@ -436,12 +464,14 @@ def main() -> None:
         "bphi_flux_function": int(args.bphi_flux_function),
         "f_knot_spacing": args.f_knot_spacing if args.bphi_flux_function else 0.0,
         "n_div": args.n_div,
+        "n0_only": int(restart["n_tor"] > 1 and len(modes) == 0),
+        "potential_eps_per_m": args.potential_eps if len(modes) else 0.0,
         "phi_convention": "right-handed (R,phi,Z); JOREK phi components were negated",
         "reader": str((Path(args.reader_dir) / "plot_jorek_model711_h5.py").resolve()),
         "created": datetime.datetime.now().isoformat(timespec="seconds"),
         "command": " ".join(sys.argv),
     }
-    write_netcdf(args.output, vertices, triangles, attributes)
+    write_netcdf(args.output, vertices, triangles, attributes, modes, harmonics)
 
     # Polar grid: n_pol elements touch the axis (their s=0 side collapses), n_rad rings.
     s_zero = local_samples(args.n_div)[0] == 0.0
