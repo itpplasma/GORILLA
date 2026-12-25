@@ -16,14 +16,15 @@ module orbit_timestep_gorilla_mod
 !    
     contains
 !
-        subroutine orbit_timestep_gorilla(x,vpar,vperp,t_step,boole_initialized,ind_tetr,iface,t_remain_out)
+        subroutine orbit_timestep_gorilla(x,vpar,vperp,t_step,boole_initialized,ind_tetr,iface,t_remain_out, &
+                                        & ind_tetr_last_out)
 !
             use supporting_functions_mod, only: bmod_func, vperp_func
             use pusher_tetra_rk_mod, only: pusher_tetra_rk,initialize_const_motion_rk
             use pusher_tetra_poly_mod, only: pusher_tetra_poly,initialize_const_motion_poly
             use tetra_physics_poly_precomp_mod , only: make_precomp_poly_perpinv, initialize_boole_precomp_poly_perpinv, &
                 & alloc_precomp_poly_perpinv
-            use tetra_physics_mod, only: tetra_physics,particle_charge,particle_mass
+            use tetra_physics_mod, only: tetra_physics,particle_charge,particle_mass, tetra_x1
             !use tetra_grid_mod, only: ntetr
             use gorilla_settings_mod, only: ipusher, poly_order
             use find_tetra_mod, only: find_tetra
@@ -36,12 +37,17 @@ module orbit_timestep_gorilla_mod
             logical, intent(inout)                          :: boole_initialized
             integer, intent(inout)                          :: ind_tetr,iface
             double precision, intent(out), optional         :: t_remain_out
+            !Last cell the particle was pushed in (identifies the exit cell of a loss)
+            integer, intent(out), optional                  :: ind_tetr_last_out
             double precision, dimension(3)                  :: z_save
             double precision                                :: vperp2,t_remain,t_pass,vpar_save
             logical                                         :: boole_t_finished
-            integer                                         :: ind_tetr_save,iper,k
+            integer                                         :: ind_tetr_save,iper,k,ind_tetr_last
             double precision                                :: perpinv,perpinv2
             integer                                         :: sign_t_step
+            integer                                         :: stagnant_handovers
+            integer,parameter                               :: max_stagnant_handovers=128
+            double precision                                :: previous_t_remain
 !
             !If orbit_timestep is called for the first time without grid position
             if(.not.boole_initialized) then
@@ -64,6 +70,7 @@ module orbit_timestep_gorilla_mod
             endif
 !           
             !print*, 't_step, sign_t_step = ', t_step, sign_t_step
+            if(present(ind_tetr_last_out)) ind_tetr_last_out = ind_tetr
             !Exit the subroutine after initialization, if time step equals zero
             if(t_step.eq.0.d0) return
 !
@@ -71,7 +78,7 @@ module orbit_timestep_gorilla_mod
             vperp2 = vperp**2
 !
             !Compute relative particle position
-            z_save = x-tetra_physics(ind_tetr)%x1
+            z_save = x-tetra_x1(:,ind_tetr)
 !
             !Compute perpendicular invariant of particle
             perpinv=-0.5d0*vperp2/bmod_func(z_save,ind_tetr)
@@ -95,7 +102,9 @@ module orbit_timestep_gorilla_mod
 !
             !Logical for handling time integration
             boole_t_finished = .false.
+            stagnant_handovers=0
 !
+            ind_tetr_last = ind_tetr
             !Loop for tetrahedron pushings until t_step is reached
             do
 !
@@ -110,6 +119,7 @@ module orbit_timestep_gorilla_mod
 !                
                 !Save the tetrahedron index for computation of vperp in the last step
                 ind_tetr_save = ind_tetr
+                ind_tetr_last = ind_tetr
 !
                 !Save vpar for the computation of the parallel adiabatic invariant
                 vpar_save = vpar
@@ -126,7 +136,34 @@ module orbit_timestep_gorilla_mod
                                                          & t_pass,boole_t_finished,iper)
                 end select
 !
+                previous_t_remain=t_remain
                 t_remain = t_remain - t_pass
+                ! Incident-edge transfers may use zero physical time. Bound
+                ! non-progress through neighbouring cells rather than allow a
+                ! numerical cycle; the caller can retain the failed state.
+                if(.not.boole_t_finished.and.ind_tetr.ne.-1) then
+                    if(t_remain.eq.previous_t_remain) then
+                        stagnant_handovers=stagnant_handovers+1
+                    else
+                        stagnant_handovers=0
+                    endif
+                    if(stagnant_handovers.ge.max_stagnant_handovers) then
+                        print *, 'Error: repeated handovers without physical-time progress',ind_tetr,x
+                        ind_tetr=-1
+                        iface=-1
+                        if(present(t_remain_out)) t_remain_out=t_remain
+                        exit
+                    endif
+                endif
+                ! A cell passage longer than the remaining time would reverse
+                ! the integration direction; abort and let the caller keep it.
+                if(ind_tetr.ne.-1.and.t_remain*t_step.lt.0.d0) then
+                    print *, 'Error: cell passage exceeded remaining time',ind_tetr,previous_t_remain,t_pass
+                    ind_tetr=-1
+                    iface=-1
+                    if(present(t_remain_out)) t_remain_out=t_remain
+                    exit
+                endif
 !
                 !Orbit stops within cell, because "flight"-time t_step has finished
                 if(boole_t_finished) then
@@ -137,6 +174,8 @@ module orbit_timestep_gorilla_mod
                 endif
 !
             enddo !Loop for tetrahedron pushings
+!
+            if(present(ind_tetr_last_out)) ind_tetr_last_out = ind_tetr_last
 !
             !Compute vperp from position
             vperp = vperp_func(z_save,perpinv,ind_tetr_save)
@@ -151,9 +190,10 @@ module orbit_timestep_gorilla_mod
         subroutine initialize_gorilla(i_option,ipert_in,bmod_multiplier)
 !
             use constants, only: echarge,ame,amp,clight
-            use gorilla_settings_mod, only: eps_Phi,coord_system,ispecies,boole_grid_for_find_tetra
+            use gorilla_settings_mod, only: eps_Phi,coord_system,ispecies,boole_grid_for_find_tetra, &
+                                            & species_mass_number,species_charge_number
             use tetra_grid_mod, only: make_tetra_grid
-            use tetra_physics_mod, only: make_tetra_physics,check_tetra_overlaps,cm_over_e,particle_charge,particle_mass
+            use tetra_physics_mod, only: make_tetra_physics,check_tetra_overlaps,cm_over_e,particle_charge,particle_mass, tetra_x1
             use tetra_physics_poly_precomp_mod, only: make_precomp_poly
             use tetra_grid_settings_mod, only: grid_kind
             use find_tetra_mod, only: grid_for_find_tetra
@@ -232,15 +272,19 @@ module orbit_timestep_gorilla_mod
                         !mass charge ratio
                         cm_over_e= 184.d0*clight*amp/(74.d0*echarge)
 !
-                    case(5) !hydrogen ion (proton)
+                    case(5) !ion with mass and charge numbers species_mass_number, species_charge_number
+                        !(defaults 1, 1: hydrogen ion)
+                        if(species_mass_number.le.0.d0.or.species_charge_number.le.0.d0) then
+                            error stop 'ERROR: ispecies=5 needs positive species_mass_number and species_charge_number.'
+                        endif
                         !electric charge of particle
-                        particle_charge = echarge
+                        particle_charge = species_charge_number*echarge
 !
                         !mass of particle
-                        particle_mass = amp
+                        particle_mass = species_mass_number*amp
 !
-                        !mass charge ratio
-                        cm_over_e = clight*amp/echarge
+                        !mass charge ratio (same operation order as case(2) for A=2, Z=1)
+                        cm_over_e = species_mass_number*clight*amp/(species_charge_number*echarge)
 !
                     case default
                         print *, 'ERROR: Invalid ispecies option selected. Check gorilla.inp.'
@@ -281,7 +325,7 @@ module orbit_timestep_gorilla_mod
             !In the case of a periodic coordinate, a modulo operation can optionally be performed.
 !
             use gorilla_settings_mod, only: boole_periodic_relocation
-            use tetra_physics_mod, only: coord_system
+            use tetra_physics_mod, only: coord_system, tetra_x1
             use tetra_grid_settings_mod, only: sfc_s_min,sfc_s_max,n_field_periods
             use constants, only: pi
 !

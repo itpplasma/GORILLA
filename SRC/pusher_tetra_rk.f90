@@ -49,7 +49,7 @@ module pusher_tetra_rk_mod
 !
     subroutine initialize_pusher_tetra_rk_mod(ind_tetr_inout,x,iface,vpar,t_remain_in)
 !
-        use tetra_physics_mod, only: tetra_physics, cm_over_e,dt_dtau,coord_system,sign_sqg
+        use tetra_physics_mod, only: tetra_physics, cm_over_e,dt_dtau,coord_system,sign_sqg, pind, tetra_x1
         use tetra_grid_settings_mod, only: grid_size
         use supporting_functions_mod, only: bmod_func
         use constants, only : clight,eps,pi
@@ -73,7 +73,7 @@ module pusher_tetra_rk_mod
         sign_t_step_save = int(sign(1.d0,t_remain))
         sign_rhs = sign_sqg * sign_t_step_save
 !
-        z_init(1:3)=x-tetra_physics(ind_tetr)%x1       !x is the entry point of the particle into the tetrahedron in (R,phi,z)-coordinates
+        z_init(1:3)=x-tetra_x1(:,ind_tetr)       !x is the entry point of the particle into the tetrahedron in (R,phi,z)-coordinates
 !
         z_init(4)=vpar                         !Transform to z_init: 1st vertex of tetrahdron is new origin
 !
@@ -82,10 +82,10 @@ module pusher_tetra_rk_mod
         iface_init = iface
 !
         !Tetrahedron constants
-        B0 = tetra_physics(ind_tetr)%bmod1
-        gradB = tetra_physics(ind_tetr)%gb
-        anorm = tetra_physics(ind_tetr)%anorm
-        dt_dtau_const = tetra_physics(ind_tetr)%dt_dtau_const
+        B0 = tetra_physics(pind(ind_tetr))%bmod1
+        gradB = tetra_physics(pind(ind_tetr))%gb
+        anorm = tetra_physics(pind(ind_tetr))%anorm
+        dt_dtau_const = tetra_physics(pind(ind_tetr))%dt_dtau_const
 !
         !Multiply with sign of rhs - ensures that tau is ALWAYS positive inside the algorithm
         dt_dtau_const = dt_dtau_const*dble(sign_rhs)
@@ -106,31 +106,31 @@ module pusher_tetra_rk_mod
         vmod_init = sqrt(vpar2+vperp2)
 !
         !ODE coefficients
-        b(1:3)=( tetra_physics(ind_tetr)%curlh*(vperp2+vpar2+2.d0*perpinv*B0) &
-            + perpinv*tetra_physics(ind_tetr)%gBxh1 )*cm_over_e &
-            - clight*(2.d0*(tetra_physics(ind_tetr)%Phi1-phi_elec)*tetra_physics(ind_tetr)%curlh &
-            + tetra_physics(ind_tetr)%gPhixh1)
+        b(1:3)=( tetra_physics(pind(ind_tetr))%curlh*(vperp2+vpar2+2.d0*perpinv*B0) &
+            + perpinv*tetra_physics(pind(ind_tetr))%gBxh1 )*cm_over_e &
+            - clight*(2.d0*(tetra_physics(pind(ind_tetr))%Phi1-phi_elec)*tetra_physics(pind(ind_tetr))%curlh &
+            + tetra_physics(pind(ind_tetr))%gPhixh1)
 !
-        b(4)=perpinv*tetra_physics(ind_tetr)%gBxcurlA-clight/cm_over_e*tetra_physics(ind_tetr)%gPhixcurlA
+        b(4)=perpinv*tetra_physics(pind(ind_tetr))%gBxcurlA-clight/cm_over_e*tetra_physics(pind(ind_tetr))%gPhixcurlA
 !
 !         k1 = vperp2+vpar2+2.d0*perpinv*B0
 !         k3 = tetra_physics(ind_tetr)%Phi1-phi_elec
 !
-        Bvec=tetra_physics(ind_tetr)%curlA    !B-Vector
-        amat=perpinv*cm_over_e*tetra_physics(ind_tetr)%alpmat &
-            - clight* tetra_physics(ind_tetr)%betmat    ! a-Matrix (elements 1:3)
+        Bvec=tetra_physics(pind(ind_tetr))%curlA    !B-Vector
+        amat=perpinv*cm_over_e*tetra_physics(pind(ind_tetr))%alpmat &
+            - clight* tetra_physics(pind(ind_tetr))%betmat    ! a-Matrix (elements 1:3)
 !                
-        spamat=perpinv*cm_over_e*tetra_physics(ind_tetr)%spalpmat &
-            - clight* tetra_physics(ind_tetr)%spbetmat    !tr(a-Matrix)
+        spamat=perpinv*cm_over_e*tetra_physics(pind(ind_tetr))%spalpmat &
+            - clight* tetra_physics(pind(ind_tetr))%spbetmat    !tr(a-Matrix)
 !
         if (boole_strong_electric_field) then
-            b(1:3) = b(1:3) - 0.5d0*cm_over_e*tetra_physics(ind_tetr)%gv2Emodxh1 & !In RK4 the k1 coefficiant is written out explicitly
-                 & +cm_over_e*tetra_physics(ind_tetr)%curlh * (v2_E_mod_func(z_init(1:3),ind_tetr)-tetra_physics(ind_tetr)%v2Emod_1)
-            b(4) = b(4) + cm_over_e*perpinv*tetra_physics(ind_tetr)%gBxcurlvE - clight*tetra_physics(ind_tetr)%gPhixcurlvE &
-                        & - 0.5d0*cm_over_e*tetra_physics(ind_tetr)%gv2EmodxcurlvE - 0.5d0*tetra_physics(ind_tetr)%gv2EmodxcurlA
-            amat = amat - 0.5d0*cm_over_e*tetra_physics(ind_tetr)%gammat
-            spamat = spamat - 0.5d0*cm_over_e*tetra_physics(ind_tetr)%spgammat !amat(4,4) in pusher_tetra_poly case
-            Bvec = Bvec + cm_over_e*tetra_physics(ind_tetr)%curlvE !amat(1:3,4) in pusher_tetra_poly_case
+            b(1:3) = b(1:3) - 0.5d0*cm_over_e*tetra_physics(pind(ind_tetr))%gv2Emodxh1 & !In RK4 the k1 coefficiant is written out explicitly
+                 & +cm_over_e*tetra_physics(pind(ind_tetr))%curlh * (v2_E_mod_func(z_init(1:3),ind_tetr)-tetra_physics(pind(ind_tetr))%v2Emod_1)
+            b(4) = b(4) + cm_over_e*perpinv*tetra_physics(pind(ind_tetr))%gBxcurlvE - clight*tetra_physics(pind(ind_tetr))%gPhixcurlvE &
+                        & - 0.5d0*cm_over_e*tetra_physics(pind(ind_tetr))%gv2EmodxcurlvE - 0.5d0*tetra_physics(pind(ind_tetr))%gv2EmodxcurlA
+            amat = amat - 0.5d0*cm_over_e*tetra_physics(pind(ind_tetr))%gammat
+            spamat = spamat - 0.5d0*cm_over_e*tetra_physics(pind(ind_tetr))%spgammat !amat(4,4) in pusher_tetra_poly case
+            Bvec = Bvec + cm_over_e*tetra_physics(pind(ind_tetr))%curlvE !amat(1:3,4) in pusher_tetra_poly_case
         endif !boole_stron_electric_fields (adding additional terms to the coefficiants)
 !
         !Multiply A-matrix (4x4) and b with appropriate sign (which ensures that tau remains positive inside the algorithm)
@@ -140,19 +140,19 @@ module pusher_tetra_rk_mod
         spamat = spamat * dble(sign_rhs)
 !
         !Reference distances
-        dist1=-tetra_physics(ind_tetr)%dist_ref     ! Normal distance of first vertex to first plane
+        dist1=-tetra_physics(pind(ind_tetr))%dist_ref     ! Normal distance of first vertex to first plane
         dist_min=eps_distmin*abs(dist1)                     ! relative value for convergence criterion, because of the different volumes of tetrahedra
         dist_max=eps_distmax*abs(dist1)             ! relative maximum distance (to avoid huge integration distances for RK4 accuracy)
 !
         !Tetrahdron reference distance
-        tetra_dist_ref = abs(tetra_physics(ind_tetr)%tetra_dist_ref)
+        tetra_dist_ref = abs(tetra_physics(pind(ind_tetr))%tetra_dist_ref)
 !        
         !ExB drift velocity
         !Only in case of strong electric field mode, ExB drift directly calculated during tetra_physics-setup
         if (boole_strong_electric_field) then
-            vd_ExB = tetra_physics(ind_tetr)%v_E_mod_average
+            vd_ExB = tetra_physics(pind(ind_tetr))%v_E_mod_average
         else
-            vd_ExB = abs(clight/bmod*tetra_physics(ind_tetr)%Er_mod)
+            vd_ExB = abs(clight/bmod*tetra_physics(pind(ind_tetr))%Er_mod)
         endif
         boole_vd_ExB = .true.
         if(vd_ExB.eq.0.d0) boole_vd_ExB = .false.
@@ -164,7 +164,7 @@ module pusher_tetra_rk_mod
         !Actually dt_ref (Save on additional variable dt_ref):
         if(boole_vd_ExB.and.boole_vperp) then
             dtau_ref = minval([abs(tetra_dist_ref/z_init(4)), &
-            & sqrt(tetra_dist_ref*vmod_init*tetra_physics(ind_tetr)%R1 / &
+            & sqrt(tetra_dist_ref*vmod_init*tetra_physics(pind(ind_tetr))%R1 / &
             & (vperp2*grid_size(2)*eps_modulation) ), &
             & tetra_dist_ref/vd_ExB],1)         
         elseif(boole_vd_ExB.and.(.not.boole_vperp)) then
@@ -172,7 +172,7 @@ module pusher_tetra_rk_mod
             & tetra_dist_ref/vd_ExB],1)        
         elseif((.not.boole_vd_ExB).and.boole_vperp) then
             dtau_ref = minval([abs(tetra_dist_ref/z_init(4)), &
-            & sqrt(tetra_dist_ref*vmod_init*tetra_physics(ind_tetr)%R1 / &
+            & sqrt(tetra_dist_ref*vmod_init*tetra_physics(pind(ind_tetr))%R1 / &
 !
             & (vperp2*grid_size(2)*eps_modulation) )],1)          
         else
@@ -202,7 +202,7 @@ module pusher_tetra_rk_mod
         !Leaving the grid also gives ind_tetr_inout = -1, but with boole_pusher_failed = .false.
 !
         use tetra_grid_mod, only: tetra_grid, verts_sthetaphi
-        use tetra_physics_mod, only: tetra_physics, cm_over_e,coord_system,dt_dtau,isinside
+        use tetra_physics_mod, only: tetra_physics, cm_over_e,coord_system,dt_dtau,isinside, pind, tetra_x1
         use gorilla_diag_mod, only: diag_pusher_tetra_rk
         use constants, only : clight,amp,echarge,eps,pi,ev2erg
         use supporting_functions_mod, only: calc_eigval
@@ -610,7 +610,7 @@ endif
 !
     subroutine analytic_coeff(norder,z,coef_mat)
 !        
-        use tetra_physics_mod, only: tetra_physics
+        use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
         use tetra_physics_poly_precomp_mod, only: tetra_physics_poly4
         use gorilla_diag_mod, only:diag_pusher_tetra_rk
 !
@@ -667,7 +667,7 @@ endif
 !
     subroutine quad_analytic_approx(z,allowed_faces,iface_inout,dtau,boole_quad_approx)
 !
-        use tetra_physics_mod, only: tetra_physics, cm_over_e
+        use tetra_physics_mod, only: tetra_physics, cm_over_e, pind, tetra_x1
         use gorilla_diag_mod, only: diag_pusher_tetra_rk
 !         use pusher_tetra_poly_mod, only: analytic_coeff
         use gorilla_settings_mod, only: boole_newton_precalc, boole_strong_electric_field
@@ -696,12 +696,12 @@ endif
         else
             !sign of the right hand side of ODE - ensures that tau is ALWAYS positive inside the algorithm
             !Only precomputed quantity needs to be adapted. Other quantities are already adapted in initialization process
-            acoef= tetra_physics(ind_tetr)%acoef_pre * dble(sign_rhs)
+            acoef= tetra_physics(pind(ind_tetr))%acoef_pre * dble(sign_rhs)
 !
             !Add now to the precomputed acoef_pre the strong electric field part, correctly multiplied by the running particle parameters cm_over_e
             !Similar to dble(sign_rhs) this is done HERE, because acoef_pre is a precomputed quantity and not calculated during the pusher initialization process
             !Therefore sign_rhs has to be considered for this modification as well explicitly
-            if (boole_strong_electric_field) acoef=acoef+cm_over_e*tetra_physics(ind_tetr)%acoef_pre_strong_electric*dble(sign_rhs)
+            if (boole_strong_electric_field) acoef=acoef+cm_over_e*tetra_physics(pind(ind_tetr))%acoef_pre_strong_electric*dble(sign_rhs)
 !
             bcoef=z(4)*acoef+matmul(b(1:3),anorm)
             acoef=acoef*(b(4)+spamat*z(4))
@@ -1733,7 +1733,7 @@ if(diag_pusher_tetra_rk)  print *, 'Bisection: Find new starting position'
 !    
         use supporting_functions_mod, only: logical2integer
         use gorilla_diag_mod, only: diag_pusher_tetra_rk
-        use tetra_physics_mod, only: tetra_physics
+        use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
 !
         implicit none
 !
@@ -2111,7 +2111,7 @@ endif
     subroutine final_processing(z,tau,iface_inout,ind_tetr_out,iper_phi,x,vpar,t_pass,boole_t_finished, &
                                & boole_accuracy_ode45, boole_final_processing_converged)
 !
-        use tetra_physics_mod, only: tetra_physics,dt_dtau
+        use tetra_physics_mod, only: tetra_physics,dt_dtau, pind, tetra_x1
         use gorilla_diag_mod, only: diag_pusher_tetra_rk
         use gorilla_settings_mod, only: boole_dt_dtau
         use pusher_tetra_func_mod, only: pusher_handover2neighbour
@@ -2141,7 +2141,7 @@ endif
         iface_new = iface_inout
 !
         !Calculate final values
-        x=z(1:3)+tetra_physics(ind_tetr)%x1
+        x=z(1:3)+tetra_x1(:,ind_tetr)
 !
         !Calculate time to to pass the tetrahedron
         if(boole_dt_dtau) then
@@ -2221,7 +2221,7 @@ if(diag_pusher_tetra_rk)       print *, 'Error final processing: LLOD yields wro
                         return
                     endif
 !                    
-                    x=z(1:3)+tetra_physics(ind_tetr)%x1
+                    x=z(1:3)+tetra_x1(:,ind_tetr)
                     if(boole_dt_dtau) then
                         t_pass = tau*dt_dtau_const
                     else
@@ -2249,7 +2249,7 @@ if(diag_pusher_tetra_rk)       print *, 'Error final processing: LLOD does not y
                 endif
 !
                 tau = tau + dtau
-                x=z(1:3)+tetra_physics(ind_tetr)%x1
+                x=z(1:3)+tetra_x1(:,ind_tetr)
                 normal_distances = normal_distances_func(z(1:3))
 !                
                 if(boole_dt_dtau) then
@@ -2309,7 +2309,7 @@ if(diag_pusher_tetra_rk)   print *,"Error - Final processing: Can't calculate po
                 endif
 !          
                 if(normal_velocity_func(iface_new,dzdtau,z).lt.0.d0) then
-                    x=z(1:3)+tetra_physics(ind_tetr)%x1
+                    x=z(1:3)+tetra_x1(:,ind_tetr)
                     if(boole_dt_dtau) then
                         t_pass = tau*dt_dtau_const
                     else
@@ -2325,7 +2325,7 @@ if(diag_pusher_tetra_rk)   print *,"Error - Final processing: Can't calculate po
                 else
                     !Particle flies inside, but is already converged at t_remain = 0 flight time inside the convergence region
                     !Particle is handed to the same tetrahedron once more for a new t.
-                    x=z(1:3)+tetra_physics(ind_tetr)%x1
+                    x=z(1:3)+tetra_x1(:,ind_tetr)
                     if(boole_dt_dtau) then
                         t_pass = tau*dt_dtau_const
                     else
@@ -2413,7 +2413,7 @@ if(diag_pusher_tetra_rk)               print *,"Error in final processing. - Bis
 !
                 endif
 !
-                x=z(1:3)+tetra_physics(ind_tetr)%x1
+                x=z(1:3)+tetra_x1(:,ind_tetr)
                 if(boole_dt_dtau) then
                     t_pass = tau*dt_dtau_const
                 else
@@ -2646,7 +2646,7 @@ module par_adiab_inv_rk_mod
 !        
         use pusher_tetra_rk_mod, only: dt_dtau_const,z_init,ind_tetr,perpinv
         use supporting_functions_mod, only: energy_tot_func
-        use tetra_physics_mod, only: particle_mass,tetra_physics
+        use tetra_physics_mod, only: particle_mass,tetra_physics, pind, tetra_x1
 !  
         implicit none
 !
@@ -2679,7 +2679,7 @@ module par_adiab_inv_rk_mod
                         endif
                     !$omp end critical
                     !Poloidal projection of Poincaré sections at $v=\parallel$ = 0
-                    x=z(1:3)+tetra_physics(ind_tetr)%x1
+                    x=z(1:3)+tetra_x1(:,ind_tetr)
 !
                     !$omp critical
                         if(boole_poincare_vpar_0) then

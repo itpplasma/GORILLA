@@ -33,7 +33,7 @@ module gorilla_plot_mod
 !
         subroutine gorilla_plot()
 !
-            use tetra_physics_mod, only: coord_system,particle_mass
+            use tetra_physics_mod, only: coord_system,particle_mass, tetra_x1
             use constants, only: ev2erg
             use supporting_functions_mod, only: sym_flux_in_cyl
 !
@@ -439,7 +439,7 @@ module gorilla_plot_mod
             use pusher_tetra_poly_mod, only: pusher_tetra_poly,initialize_const_motion_poly
             use tetra_physics_poly_precomp_mod , only: make_precomp_poly_perpinv, initialize_boole_precomp_poly_perpinv, &
                 &alloc_precomp_poly_perpinv
-            use tetra_physics_mod, only: tetra_physics,particle_charge,particle_mass
+            use tetra_physics_mod, only: tetra_physics,particle_charge,particle_mass, tetra_x1
             !use tetra_grid_mod, only: ntetr
             use par_adiab_inv_poly_mod, only: par_adiab_inv_tetra_poly,counter_banana_mappings_poly => counter_banana_mappings
             use par_adiab_inv_rk_mod, only: par_adiab_inv_tetra_rk,counter_banana_mappings_rk => counter_banana_mappings
@@ -494,7 +494,7 @@ module gorilla_plot_mod
             vperp2 = vperp**2
 !                
             !Compute relative particle position
-            z_save = x-tetra_physics(ind_tetr)%x1
+            z_save = x-tetra_x1(:,ind_tetr)
 !
             !Compute perpendicular invariant of particle
             perpinv=-0.5d0*vperp2/bmod_func(z_save,ind_tetr)

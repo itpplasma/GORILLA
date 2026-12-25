@@ -9,7 +9,7 @@
 !
     subroutine sym_flux_in_cyl(sym_flux_filename,cyl_filename,n_additional_col)
 !
-      use tetra_physics_mod, only: coord_system
+      use tetra_physics_mod, only: coord_system, pind
       use tetra_grid_settings_mod, only: grid_kind
       use splint_vmec_data_mod, only: splint_vmec_data
       use boozer_chartmap_mod, only: evaluate_chartmap_geometry
@@ -283,7 +283,7 @@
 !  
     function energy_tot_func(z,perpinv,ind_tetr)
 !
-        use tetra_physics_mod, only: tetra_physics,particle_mass,particle_charge
+        use tetra_physics_mod, only: tetra_physics,particle_mass,particle_charge, pind
         use gorilla_settings_mod, only: boole_strong_electric_field
 !
         implicit none
@@ -297,7 +297,7 @@
         double precision                            :: vperp
 !
         !Compute vperp
-        vperp=sqrt(2.d0*abs(perpinv)*( tetra_physics(ind_tetr)%bmod1+sum(tetra_physics(ind_tetr)%gb*z(1:3)) ))
+        vperp=sqrt(2.d0*abs(perpinv)*( tetra_physics(pind(ind_tetr))%bmod1+sum(tetra_physics(pind(ind_tetr))%gb*z(1:3)) ))
 !
         energy_tot_func = particle_mass/2.d0*(vperp**2 + z(4)**2) + particle_charge*phi_elec_func(z(1:3),ind_tetr)
 !
@@ -309,7 +309,7 @@
 !
     function bmod_func(z123,ind_tetr)
 !
-        use tetra_physics_mod, only: tetra_physics
+        use tetra_physics_mod, only: tetra_physics, pind
 !
         implicit none
 !
@@ -317,7 +317,7 @@
         double precision, dimension(3),intent(in) :: z123
         integer, intent(in) :: ind_tetr
 !
-        bmod_func = tetra_physics(ind_tetr)%bmod1+sum(tetra_physics(ind_tetr)%gb*z123)
+        bmod_func = tetra_physics(pind(ind_tetr))%bmod1+sum(tetra_physics(pind(ind_tetr))%gb*z123)
 !        
     end function bmod_func
 !
@@ -325,7 +325,7 @@
 !
     function vperp_func(z123,perpinv,ind_tetr)
 !        
-        use tetra_physics_mod, only: tetra_physics
+        use tetra_physics_mod, only: tetra_physics, pind
 !    
         implicit none
 !
@@ -346,7 +346,7 @@
 !        
     function phi_elec_func(z123,ind_tetr)
 !
-        use tetra_physics_mod, only: tetra_physics
+        use tetra_physics_mod, only: tetra_physics, pind
 !
         implicit none
 !
@@ -354,7 +354,7 @@
         double precision, dimension(3),intent(in) :: z123
         integer, intent(in) :: ind_tetr
 !
-        phi_elec_func = tetra_physics(ind_tetr)%Phi1 + sum(tetra_physics(ind_tetr)%gPhi*z123)
+        phi_elec_func = tetra_physics(pind(ind_tetr))%Phi1 + sum(tetra_physics(pind(ind_tetr))%gPhi*z123)
 !        
     end function phi_elec_func
 !
@@ -362,7 +362,7 @@
 !
     function pitchpar_func(vpar,z,ind_tetr,perpinv)
 !
-        use tetra_physics_mod, only: tetra_physics
+        use tetra_physics_mod, only: tetra_physics, pind
 !
         implicit none
 !
@@ -381,7 +381,7 @@
 !
     function p_phi_func(vpar,z,ind_tetr)
 !
-        use tetra_physics_mod, only: tetra_physics,particle_mass,cm_over_e,coord_system
+        use tetra_physics_mod, only: tetra_physics,particle_mass,cm_over_e,coord_system, pind
         use gorilla_settings_mod, only: boole_strong_electric_field
 !
         implicit none
@@ -393,16 +393,16 @@
 !
         select case(coord_system)
             case(1)
-                hphi1 = tetra_physics(ind_tetr)%h2_1
-                ghphi = tetra_physics(ind_tetr)%gh2
+                hphi1 = tetra_physics(pind(ind_tetr))%h2_1
+                ghphi = tetra_physics(pind(ind_tetr))%gh2
             case(2)
-                hphi1 = tetra_physics(ind_tetr)%h3_1
-                ghphi = tetra_physics(ind_tetr)%gh3
+                hphi1 = tetra_physics(pind(ind_tetr))%h3_1
+                ghphi = tetra_physics(pind(ind_tetr))%gh3
         end select    
 !
         p_phi_func = particle_mass*vpar*(hphi1+sum(ghphi*z(1:3))) + &
                     &particle_mass/cm_over_e* &
-                    & (tetra_physics(ind_tetr)%Aphi1+sum(tetra_physics(ind_tetr)%gAphi*z(1:3)))
+                    & (tetra_physics(pind(ind_tetr))%Aphi1+sum(tetra_physics(pind(ind_tetr))%gAphi*z(1:3)))
 !
         if (boole_strong_electric_field) then
             v_E = v_E_func(z(1:3),ind_tetr)
@@ -416,7 +416,7 @@
 !
     function vmod_func(energy,z123,ind_tetr)
 !
-        use tetra_physics_mod, only: particle_charge, particle_mass
+        use tetra_physics_mod, only: particle_charge, particle_mass, pind
         use gorilla_settings_mod, only: boole_strong_electric_field
 !
         implicit none
@@ -449,7 +449,7 @@
 !
     function v2_E_mod_func(z123,ind_tetr)
 !
-        use tetra_physics_mod, only: tetra_physics
+        use tetra_physics_mod, only: tetra_physics, pind
 !
         implicit none
 !
@@ -458,7 +458,7 @@
         double precision, dimension(3),intent(in)   :: z123
         integer, intent(in)                         :: ind_tetr
 !
-        v2_E_mod_func = tetra_physics(ind_tetr)%v2Emod_1 + sum(z123*tetra_physics(ind_tetr)%gv2Emod)
+        v2_E_mod_func = tetra_physics(pind(ind_tetr))%v2Emod_1 + sum(z123*tetra_physics(pind(ind_tetr))%gv2Emod)
 !
     end function v2_E_mod_func
 !
@@ -466,7 +466,7 @@
 !
     function v_E_func(z123,ind_tetr)
 !
-        use tetra_physics_mod, only: tetra_physics
+        use tetra_physics_mod, only: tetra_physics, pind
 !
         implicit none
 !
@@ -475,9 +475,9 @@
         double precision, dimension(3),intent(in)   :: z123
         integer, intent(in)                         :: ind_tetr
 !
-        v_E_func(1) = tetra_physics(ind_tetr)%vE1_1 + sum(z123*tetra_physics(ind_tetr)%gvE1)
-        v_E_func(2) = tetra_physics(ind_tetr)%vE2_1 + sum(z123*tetra_physics(ind_tetr)%gvE2)
-        v_E_func(3) = tetra_physics(ind_tetr)%vE3_1 + sum(z123*tetra_physics(ind_tetr)%gvE3)
+        v_E_func(1) = tetra_physics(pind(ind_tetr))%vE1_1 + sum(z123*tetra_physics(pind(ind_tetr))%gvE1)
+        v_E_func(2) = tetra_physics(pind(ind_tetr))%vE2_1 + sum(z123*tetra_physics(pind(ind_tetr))%gvE2)
+        v_E_func(3) = tetra_physics(pind(ind_tetr))%vE3_1 + sum(z123*tetra_physics(pind(ind_tetr))%gvE3)
 !
     end function v_E_func
 !

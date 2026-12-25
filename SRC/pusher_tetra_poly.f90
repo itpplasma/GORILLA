@@ -44,6 +44,7 @@ module pusher_tetra_poly_mod
 !    
     integer                             :: iface_init
     integer, public, protected          :: ind_tetr
+    integer                             :: iphys_tetr      !tetra_physics entry of ind_tetr (pind)
     integer, public, protected          :: sign_rhs
     double precision                    :: perpinv2,vmod0
     double precision, public, protected :: perpinv,dt_dtau_const,bmod0
@@ -51,6 +52,13 @@ module pusher_tetra_poly_mod
     double precision, dimension(3)      :: x_init
     double precision, dimension(4), public, protected :: z_init
     double precision                    :: k1, k3
+    ! Coordinate roundoff bound of the face through which the marker entered,
+    ! evaluated in the cell where its position was last computed. A handover
+    ! keeps the position, so that uncertainty also applies to the neighbour's
+    ! faces at the entry point, whose own bounds can be far smaller (nearly
+    ! coplanar sliver faces with different tilts toward R). Used only for the
+    ! zero-time outward transfer at the unchanged entry point.
+    double precision                    :: inherited_face_roundoff = 0.d0
     double precision,parameter          :: eps_tau = 100.d0
 !
     !Highest supported polynomial order (z_series_coef provides coefficients up to 4th order).
@@ -61,8 +69,9 @@ module pusher_tetra_poly_mod
                                 0.d0, 0.d0, 1.d0, 0.d0, &
                                 0.d0, 0.d0, 0.d0, 1.d0 ], [4,4])
 !
-    !$OMP THREADPRIVATE(ind_tetr,iface_init,perpinv,perpinv2,dt_dtau_const,bmod0,t_remain,x_init,  &
-    !$OMP& z_init,k1,k3,vmod0,tau_steps_list,intermediate_z0_list,number_of_integration_steps,sign_rhs)
+    !$OMP THREADPRIVATE(ind_tetr,iphys_tetr,iface_init,perpinv,perpinv2,dt_dtau_const,bmod0,t_remain,x_init,  &
+    !$OMP& z_init,k1,k3,vmod0,tau_steps_list,intermediate_z0_list,number_of_integration_steps,sign_rhs, &
+    !$OMP& inherited_face_roundoff)
 !
     public :: pusher_tetra_poly,initialize_const_motion_poly, &
         & Quadratic_Solver2, Cubic_Solver, Quartic_Solver,analytic_integration_without_precomp, &
@@ -128,7 +137,7 @@ endif
 !
         subroutine initialize_pusher_tetra_poly(ind_tetr_inout,x,iface,vpar,t_remain_in)
 !
-            use tetra_physics_mod, only: tetra_physics, sign_sqg
+            use tetra_physics_mod, only: tetra_physics, sign_sqg, pind, tetra_x1
             use gorilla_settings_mod, only: boole_strong_electric_field
             use supporting_functions_mod, only: bmod_func, phi_elec_func, v2_E_mod_func
 !
@@ -142,11 +151,12 @@ endif
             t_remain = t_remain_in
 !    
             ind_tetr=ind_tetr_inout           !Save the index of the tetrahedron locally
+            iphys_tetr=pind(ind_tetr)
 !
             !Sign of the right hand side of ODE - ensures that tau is ALWAYS positive inside the algorithm
             sign_rhs = sign_sqg * int(sign(1.d0,t_remain))
 !
-            z_init(1:3)=x-tetra_physics(ind_tetr)%x1       !x is the entry point of the particle into the tetrahedron in (R,phi,z)-coordinates
+            z_init(1:3)=x-tetra_x1(:,ind_tetr)       !x is the entry point of the particle into the tetrahedron in (R,phi,z)-coordinates
 !
             z_init(4)=vpar                         !Transform to z_init: 1st vertex of tetrahdron is new origin
 !
@@ -154,9 +164,11 @@ endif
             x_init = x
 !             vperp_init = vperp
             iface_init = iface
+            !A marker that did not arrive through a face carries no handover uncertainty
+            if(iface.eq.0) inherited_face_roundoff = 0.d0
 !
             !Tetrahedron constants
-            dt_dtau_const = tetra_physics(ind_tetr)%dt_dtau_const
+            dt_dtau_const = tetra_physics(iphys_tetr)%dt_dtau_const
 !
             !Multiply with sign of rhs - ensures that tau is ALWAYS positive inside the algorithm
             dt_dtau_const = dt_dtau_const*dble(sign_rhs)
@@ -174,10 +186,10 @@ endif
             !For physical estimates v_E is considered seperately anyway
             vmod0 = sqrt(vpar2+vperp2)
 !
-            k1 = vperp2+vpar2+2.d0*perpinv*tetra_physics(ind_tetr)%bmod1
+            k1 = vperp2+vpar2+2.d0*perpinv*tetra_physics(iphys_tetr)%bmod1
             !Adding in +dx*grad(v2emod) to k1 helper-coefficiant for strong electric field case
-            if (boole_strong_electric_field) k1 = k1 + (v2_E_mod_func(z_init(1:3),ind_tetr) - tetra_physics(ind_tetr)%v2Emod_1)
-            k3 = tetra_physics(ind_tetr)%Phi1-phi_elec
+            if (boole_strong_electric_field) k1 = k1 + (v2_E_mod_func(z_init(1:3),ind_tetr) - tetra_physics(iphys_tetr)%v2Emod_1)
+            k3 = tetra_physics(iphys_tetr)%Phi1-phi_elec
 !
         end subroutine initialize_pusher_tetra_poly
 !
@@ -191,7 +203,7 @@ endif
             !and boole_pusher_failed = .true. Leaving the grid also gives ind_tetr_inout = -1, but with
             !boole_pusher_failed = .false.
 !
-            use tetra_physics_mod, only: tetra_physics,particle_charge,particle_mass
+            use tetra_physics_mod, only: tetra_physics,particle_charge,particle_mass, pind, tetra_x1
             use gorilla_diag_mod,  only: diag_pusher_tetry_poly
             use pusher_tetra_func_mod, only: pusher_handover2neighbour, particle_bounces_across_deactivated_face
             use gorilla_settings_mod, only: i_precomp, boole_guess, optional_quantities_type, boole_array_optional_quantities, &
@@ -226,6 +238,10 @@ endif
             integer                                               :: i_step_root
             double precision                                      :: t_remain_new, normal_velocity_function
 !
+            ! Failed root searches return the unchanged input x/vpar. Until a
+            ! trajectory is committed, no physical time has been traversed.
+            ! Define this OUT value even on the early particle-loss returns.
+            t_pass = 0.d0
             call initialize_pusher_tetra_poly(ind_tetr_inout,x,iface,vpar,t_remain_in)
 !
             !Defined results for an early return (particle removed)
@@ -468,6 +484,7 @@ if(diag_pusher_tetry_poly) print*, 'Called Troubleshooting'
                         print *, 'Error: Trouble shooting failed. Remove particle.'
                         ind_tetr_inout = -1
                         iface = -1
+                        t_pass = 0.d0
                         call manage_intermediate_steps_arrays(1)
                         if(present(boole_pusher_failed)) boole_pusher_failed = .true.
                         return
@@ -490,7 +507,7 @@ if(diag_pusher_tetry_poly) then
 endif
 !
             !Final processing
-            x=z(1:3)+tetra_physics(ind_tetr)%x1
+            x=z(1:3)+tetra_x1(:,ind_tetr)
             vpar=z(4)
 !
             !Compute passing time dependent on time tracing option
@@ -605,18 +622,22 @@ if(diag_pusher_tetry_poly) print *, 'tau until t finished',tau
                 iface = 0
 !
                 boole_face_correct = .true.
-                !Particle must be inside the tetrahedron
+                !Particle must be inside the tetrahedron, up to the same
+                !coordinate-roundoff bound used for three-plane acceptance.
+                !A strict test rejected a marker resting on its entry face
+                !and let trouble shooting commit a crossing longer than t_remain.
                 do i = 1,4
-                    if(normal_distance_func(z(1:3),i).lt.0.d0) then
+                    if(normal_distance_func(z(1:3),i).lt.-face_distance_roundoff(z(1:3),i)) then
                         boole_face_correct = .false.
                     endif
                 enddo
 !
                 if(boole_face_correct) then
                     boole_t_finished = .true.
+                    inherited_face_roundoff = 0.d0
                     
                     z_save = z(1:3)
-                    x=z(1:3)+tetra_physics(ind_tetr)%x1
+                    x=z(1:3)+tetra_x1(:,ind_tetr)
                     vpar=z(4)
 !
                     !Difference in between t_pass and t_hamiltonian:
@@ -644,6 +665,9 @@ endif
                         print *, 'Error: Trouble shooting failed. Remove particle.'
                         ind_tetr_inout = -1
                         iface = -1
+                        ! The candidate t_pass above belongs to an uncommitted
+                        ! trial z; x/vpar still describe the input point.
+                        t_pass = 0.d0
                         call manage_intermediate_steps_arrays(1)
                         if(present(boole_pusher_failed)) boole_pusher_failed = .true.
                         return
@@ -651,7 +675,7 @@ endif
 !
 !
                     !Final processing
-                    x=z(1:3)+tetra_physics(ind_tetr)%x1
+                    x=z(1:3)+tetra_x1(:,ind_tetr)
                     vpar=z(4)
 !
                     !Case selection dependent on time tracing option
@@ -675,6 +699,7 @@ endif
                     !Save relative coordinates after pushing
                     z_save = z(1:3)
 !
+                    call carry_face_roundoff(z(1:3),iface_new,tau)
                     iface = iface_new
                     call pusher_handover2neighbour(ind_tetr,ind_tetr_inout,iface,x,iper_phi)
                 endif
@@ -689,6 +714,7 @@ endif
                 !Save relative coordinates after pushing
                 z_save = z(1:3)
 !
+                call carry_face_roundoff(z(1:3),iface_new,tau)
                 iface = iface_new
                 call pusher_handover2neighbour(ind_tetr,ind_tetr_inout,iface,x,iper_phi)
 !                
@@ -714,17 +740,20 @@ endif
         subroutine check_three_planes(z,iface_new,boole_face_correct)
 
             use gorilla_diag_mod,only: diag_pusher_tetry_poly
+            use tetra_physics_mod,only: tetra_physics, pind, tetra_x1
 
             implicit none
             double precision, dimension(4), intent(in)         :: z
             integer, intent(in)                                :: iface_new
             logical                                            :: boole_face_correct
             integer                                            :: j,k
+            double precision                                   :: distance_roundoff
 
             !Validation loop ('3-planes'-control)
             do j=1,3    !Just consider the planes without the "exit-plane"
             k=modulo(iface_new+j-1,4)+1
-                if(normal_distance_func(z(1:3),k).lt.0.d0) then     !If distance is negative, exitpoint of the considered plane is outside the tetrahedron
+                distance_roundoff=face_distance_roundoff(z(1:3),k)
+                if(normal_distance_func(z(1:3),k).lt.-distance_roundoff) then
                     boole_face_correct = .false.
 if(diag_pusher_tetry_poly) print *, 'Error: three planes'
 if(diag_pusher_tetry_poly) print *, 'face', k,'normal_distance',normal_distance_func(z(1:3),k)
@@ -732,6 +761,38 @@ if(diag_pusher_tetry_poly) print *, 'face', k,'normal_distance',normal_distance_
             enddo
 
         end subroutine check_three_planes
+
+        function face_distance_roundoff(z123,iface) result(tolerance)
+            use tetra_physics_mod,only: tetra_physics, pind, tetra_x1
+            implicit none
+            double precision,intent(in) :: z123(3)
+            integer,intent(in) :: iface
+            double precision :: tolerance,coordinate_scale(3)
+            ! Handover forms absolute x=x1+z, then the neighbour forms x-x1.
+            ! Include translation and dot-product roundoff in unnormalised face units.
+            coordinate_scale=abs(x_init)+abs(tetra_x1(:,ind_tetr))+abs(z123)
+            tolerance=sum(abs(tetra_physics(iphys_tetr)%anorm(:,iface))*coordinate_scale)
+            if(iface.eq.1) tolerance=tolerance+abs(tetra_physics(iphys_tetr)%dist_ref)
+            ! A polynomial face root also carries cell-scale cancellation error.
+            ! Absolute-coordinate terms alone vanish on a coordinate-zero plane.
+            ! dist_ref_vec is face altitude times its unnormalised normal modulus:
+            ! epsilon*altitude gives a geometric, rather than fixed absolute, bound.
+            tolerance=tolerance+abs(tetra_physics(iphys_tetr)%dist_ref_vec(iface))
+            tolerance=8.d0*epsilon(1.d0)*tolerance
+        end function face_distance_roundoff
+!
+        subroutine carry_face_roundoff(z123,iface_exit,tau_cell)
+            ! Exit-face bound in the cell that computed the exit position. A zero-time
+            ! exit computes no new position, so it keeps the larger earlier bound.
+            implicit none
+            double precision,intent(in) :: z123(3),tau_cell
+            integer,intent(in) :: iface_exit
+            if(tau_cell.gt.0.d0) then
+                inherited_face_roundoff=face_distance_roundoff(z123,iface_exit)
+            else
+                inherited_face_roundoff=max(inherited_face_roundoff,face_distance_roundoff(z123,iface_exit))
+            endif
+        end subroutine carry_face_roundoff
 !
 !ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
 !
@@ -1304,7 +1365,7 @@ if (diag_pusher_tetry_poly_adaptive) print*, 'max scale factor', max_scale_facto
         logical,intent(out)                                 :: boole_approx
         integer                                             :: i,iface,i_scaling
         double precision, dimension(4)                      :: dtau_vec
-        logical, dimension(4)                               :: boole_valid_dtau
+        logical, dimension(4)                               :: boole_valid_dtau,zero_time_exit
         double precision, dimension(4,poly_order+1)         :: coef_mat
 !
         !Additional quantities for coefs = 0
@@ -1325,10 +1386,39 @@ if (diag_pusher_tetry_poly_adaptive) print*, 'max scale factor', max_scale_facto
         iface = iface_inout   
 !
         dtau_vec = huge(0.d0) !Only results with positive times smaller than 'huge' will be evaluated
+        zero_time_exit=.false.
 !
         !loop over faces
         faces_loop: do i = 1,4
             if(.not.boole_faces(i)) cycle
+            ! At a shared edge, absolute-coordinate rounding can put the point
+            ! just outside a second face. Its root is then slightly negative.
+            ! Transfer outward through that incident face without advancing time
+            ! or changing position; never immediately return through the entry face.
+            if(i.ne.iface.and.coef_mat(i,1).lt.0.d0.and.coef_mat(i,2).lt.0.d0.and. &
+               abs(coef_mat(i,1)).gt.face_distance_roundoff(z(1:3),i).and. &
+               abs(coef_mat(i,1)).le.inherited_face_roundoff.and.all(z(1:3).eq.z_init(1:3))) then
+                ! Still at the entry point: the handover position carries the
+                ! previous cell's exit-face uncertainty, which can exceed this
+                ! face's own bound. Outward only; the entry face is excluded.
+                zero_time_exit(i)=.true.
+                dtau_vec(i)=0.d0
+                cycle
+            endif
+            if(i.ne.iface.and.abs(coef_mat(i,1)).le.face_distance_roundoff(z(1:3),i)) then
+                if(coef_mat(i,2).lt.0.d0) then
+                    zero_time_exit(i)=.true.
+                    dtau_vec(i)=0.d0
+                    cycle
+                elseif(coef_mat(i,1).lt.0.d0.and.coef_mat(i,2).gt.0.d0) then
+                    ! The point is outside only by coordinate roundoff and is
+                    ! moving inward. Its tiny positive root is an entrance, not
+                    ! an exit. Deflate that incident root like an entry face.
+                    ! This changes only the local root polynomial: the marker
+                    ! coordinates, trajectory and elapsed time are not changed.
+                    coef_mat(i,1)=0.d0
+                endif
+            endif
 !
             !Initialization of poly_order_solver
             poly_order_solver = 0
@@ -1501,7 +1591,7 @@ if (diag_pusher_tetry_poly_adaptive) print*, 'max scale factor', max_scale_facto
 !
         enddo faces_loop
 !
-        boole_valid_dtau = (dtau_vec.lt.huge(0.d0)).and.(dtau_vec.gt.0.d0) !dtau_max
+        boole_valid_dtau = ((dtau_vec.lt.huge(0.d0)).and.(dtau_vec.gt.0.d0)).or.zero_time_exit
 if(diag_pusher_tetry_poly) print *, 'boole_valid_dtau',boole_valid_dtau
         if( any( boole_valid_dtau) ) then
             boole_approx = .true.
@@ -1520,7 +1610,7 @@ if(diag_pusher_tetry_poly) print *, 'boole',boole_approx,'dtau',dtau,'iface_new'
 !
         subroutine analytic_coeff_without_precomp(poly_order,boole_faces,z,coef_mat)
 !
-            use tetra_physics_mod, only: tetra_physics,cm_over_e
+            use tetra_physics_mod, only: tetra_physics,cm_over_e, pind, tetra_x1
             use gorilla_settings_mod, only: boole_strong_electric_field
             use constants, only: clight
             use poly_without_precomp_mod
@@ -1536,42 +1626,42 @@ if(diag_pusher_tetry_poly) print *, 'boole',boole_approx,'dtau',dtau,'iface_new'
             double precision, dimension(4,poly_order+1)      :: coef_mat
 !
             !ODE coefficients
-            b(1:3)= ( tetra_physics(ind_tetr)%curlh*(k1) &
-                    + perpinv*tetra_physics(ind_tetr)%gBxh1 )*cm_over_e &
-                    - clight*(2.d0*(k3)*tetra_physics(ind_tetr)%curlh &
-                    + tetra_physics(ind_tetr)%gPhixh1)
+            b(1:3)= ( tetra_physics(iphys_tetr)%curlh*(k1) &
+                    + perpinv*tetra_physics(iphys_tetr)%gBxh1 )*cm_over_e &
+                    - clight*(2.d0*(k3)*tetra_physics(iphys_tetr)%curlh &
+                    + tetra_physics(iphys_tetr)%gPhixh1)
 !
-            b(4)=perpinv*tetra_physics(ind_tetr)%gBxcurlA-clight/cm_over_e*tetra_physics(ind_tetr)%gPhixcurlA
+            b(4)=perpinv*tetra_physics(iphys_tetr)%gBxcurlA-clight/cm_over_e*tetra_physics(iphys_tetr)%gPhixcurlA
 !
             amat = 0.d0
 !
-            amat(1:3,1:3)=perpinv*cm_over_e*tetra_physics(ind_tetr)%alpmat &
-                        - clight* tetra_physics(ind_tetr)%betmat
-            amat(4,4) = perpinv*cm_over_e*tetra_physics(ind_tetr)%spalpmat &
-                        - clight* tetra_physics(ind_tetr)%spbetmat
-            amat(1:3,4) = tetra_physics(ind_tetr)%curlA
+            amat(1:3,1:3)=perpinv*cm_over_e*tetra_physics(iphys_tetr)%alpmat &
+                        - clight* tetra_physics(iphys_tetr)%betmat
+            amat(4,4) = perpinv*cm_over_e*tetra_physics(iphys_tetr)%spalpmat &
+                        - clight* tetra_physics(iphys_tetr)%spbetmat
+            amat(1:3,4) = tetra_physics(iphys_tetr)%curlA
 !
             if (boole_strong_electric_field) then
-                b(1:3) = b(1:3) - 0.5d0*cm_over_e*tetra_physics(ind_tetr)%gv2Emodxh1 !and also the modification of k1 done by initialization
-                b(4) = b(4) + cm_over_e*perpinv*tetra_physics(ind_tetr)%gBxcurlvE - clight*tetra_physics(ind_tetr)%gPhixcurlvE &
-                            & - 0.5d0*cm_over_e*tetra_physics(ind_tetr)%gv2EmodxcurlvE - 0.5d0*tetra_physics(ind_tetr)%gv2EmodxcurlA
-                amat(1:3,1:3) = amat(1:3,1:3) - 0.5d0*cm_over_e*tetra_physics(ind_tetr)%gammat
-                amat(4,4) = amat(4,4) - 0.5d0*cm_over_e*tetra_physics(ind_tetr)%spgammat
-                amat(1:3,4) = amat(1:3,4) + cm_over_e*tetra_physics(ind_tetr)%curlvE
+                b(1:3) = b(1:3) - 0.5d0*cm_over_e*tetra_physics(iphys_tetr)%gv2Emodxh1 !and also the modification of k1 done by initialization
+                b(4) = b(4) + cm_over_e*perpinv*tetra_physics(iphys_tetr)%gBxcurlvE - clight*tetra_physics(iphys_tetr)%gPhixcurlvE &
+                            & - 0.5d0*cm_over_e*tetra_physics(iphys_tetr)%gv2EmodxcurlvE - 0.5d0*tetra_physics(iphys_tetr)%gv2EmodxcurlA
+                amat(1:3,1:3) = amat(1:3,1:3) - 0.5d0*cm_over_e*tetra_physics(iphys_tetr)%gammat
+                amat(4,4) = amat(4,4) - 0.5d0*cm_over_e*tetra_physics(iphys_tetr)%spgammat
+                amat(1:3,4) = amat(1:3,4) + cm_over_e*tetra_physics(iphys_tetr)%curlvE
             endif !boole_stron_electric_fields (adding additional terms to the coefficiants)
 !
             !Multiply amat and b with appropriate sign (which ensures that tau remains positive inside the algorithm)
             amat = amat * dble(sign_rhs)
             b = b * dble(sign_rhs)
 !
-            dist1= -tetra_physics(ind_tetr)%dist_ref
+            dist1= -tetra_physics(iphys_tetr)%dist_ref
 !
             boole_faces_not = .not.boole_faces
 !
             if(poly_order.ge.0) then
                 do n = 1,4
                     if(boole_faces_not(n)) cycle
-                    coef_mat(n,1)=sum(tetra_physics(ind_tetr)%anorm(:,n)*z(1:3))
+                    coef_mat(n,1)=sum(tetra_physics(iphys_tetr)%anorm(:,n)*z(1:3))
                 enddo
                 coef_mat(1,1)=coef_mat(1,1)-dist1
             endif
@@ -1580,8 +1670,8 @@ if(diag_pusher_tetry_poly) print *, 'boole',boole_approx,'dtau',dtau,'iface_new'
                 amat_in_z = matmul(amat,z)
                 do n = 1,4
                     if(boole_faces_not(n)) cycle
-                    coef_mat(n,2) = sum(tetra_physics(ind_tetr)%anorm(:,n)*amat_in_z(1:3)) + &
-                                    & sum(tetra_physics(ind_tetr)%anorm(:,n)*b(1:3))
+                    coef_mat(n,2) = sum(tetra_physics(iphys_tetr)%anorm(:,n)*amat_in_z(1:3)) + &
+                                    & sum(tetra_physics(iphys_tetr)%anorm(:,n)*b(1:3))
                 enddo
             endif
 !
@@ -1591,8 +1681,8 @@ if(diag_pusher_tetry_poly) print *, 'boole',boole_approx,'dtau',dtau,'iface_new'
                 amat_in_b = matmul(amat,b)
                 do n = 1,4
                     if(boole_faces_not(n)) cycle
-                    coef_mat(n,3) = sum(tetra_physics(ind_tetr)%anorm(:,n)*amat2_in_z(1:3)) + &
-                                    & sum(tetra_physics(ind_tetr)%anorm(:,n)*amat_in_b(1:3))
+                    coef_mat(n,3) = sum(tetra_physics(iphys_tetr)%anorm(:,n)*amat2_in_z(1:3)) + &
+                                    & sum(tetra_physics(iphys_tetr)%anorm(:,n)*amat_in_b(1:3))
                 enddo
             endif
 !
@@ -1602,8 +1692,8 @@ if(diag_pusher_tetry_poly) print *, 'boole',boole_approx,'dtau',dtau,'iface_new'
                 amat2_in_b = matmul(amat2,b)
                 do n = 1,4
                     if(boole_faces_not(n)) cycle
-                    coef_mat(n,4) = sum(tetra_physics(ind_tetr)%anorm(:,n)*amat3_in_z(1:3)) + &
-                                    & sum(tetra_physics(ind_tetr)%anorm(:,n)*amat2_in_b(1:3))
+                    coef_mat(n,4) = sum(tetra_physics(iphys_tetr)%anorm(:,n)*amat3_in_z(1:3)) + &
+                                    & sum(tetra_physics(iphys_tetr)%anorm(:,n)*amat2_in_b(1:3))
                 enddo
             endif
 !
@@ -1613,8 +1703,8 @@ if(diag_pusher_tetry_poly) print *, 'boole',boole_approx,'dtau',dtau,'iface_new'
                 amat3_in_b = matmul(amat3,b)
                 do n = 1,4
                     if(boole_faces_not(n)) cycle
-                    coef_mat(n,5) = sum(tetra_physics(ind_tetr)%anorm(:,n)*amat4_in_z(1:3)) + &
-                                    & sum(tetra_physics(ind_tetr)%anorm(:,n)*amat3_in_b(1:3))
+                    coef_mat(n,5) = sum(tetra_physics(iphys_tetr)%anorm(:,n)*amat4_in_z(1:3)) + &
+                                    & sum(tetra_physics(iphys_tetr)%anorm(:,n)*amat3_in_b(1:3))
                 enddo
             endif
 !
@@ -1624,7 +1714,7 @@ if(diag_pusher_tetry_poly) print *, 'boole',boole_approx,'dtau',dtau,'iface_new'
 !
         subroutine analytic_coeff_with_precomp(poly_order,i_precomp,boole_faces,z,coef_mat)
 !
-            use tetra_physics_mod, only: tetra_physics,cm_over_e
+            use tetra_physics_mod, only: tetra_physics,cm_over_e, pind, tetra_x1
             use constants, only: clight
             use tetra_physics_poly_precomp_mod, only: tetra_physics_poly4
             use poly_without_precomp_mod, only: b,perpinv3,perpinv4
@@ -1640,22 +1730,22 @@ if(diag_pusher_tetry_poly) print *, 'boole',boole_approx,'dtau',dtau,'iface_new'
             double precision, dimension(4,poly_order+1)      :: coef_mat
 !
             if(i_precomp.eq.1) then
-                b(1:3)= ( tetra_physics(ind_tetr)%curlh*(k1) &
-                        + perpinv*tetra_physics(ind_tetr)%gBxh1 )*cm_over_e &
-                        - clight*(2.d0*(k3)*tetra_physics(ind_tetr)%curlh &
-                        + tetra_physics(ind_tetr)%gPhixh1)
+                b(1:3)= ( tetra_physics(iphys_tetr)%curlh*(k1) &
+                        + perpinv*tetra_physics(iphys_tetr)%gBxh1 )*cm_over_e &
+                        - clight*(2.d0*(k3)*tetra_physics(iphys_tetr)%curlh &
+                        + tetra_physics(iphys_tetr)%gPhixh1)
 !
-                b(4)=perpinv*tetra_physics(ind_tetr)%gBxcurlA-clight/cm_over_e*tetra_physics(ind_tetr)%gPhixcurlA
+                b(4)=perpinv*tetra_physics(iphys_tetr)%gBxcurlA-clight/cm_over_e*tetra_physics(iphys_tetr)%gPhixcurlA
             endif
 !
-            dist1= -tetra_physics(ind_tetr)%dist_ref
+            dist1= -tetra_physics(iphys_tetr)%dist_ref
 !
             boole_faces_not = .not.boole_faces
 !
             if(poly_order.ge.0) then
                 do n = 1,4
                     if(boole_faces_not(n)) cycle
-                    coef_mat(n,1)=sum(tetra_physics(ind_tetr)%anorm(:,n)*z(1:3))
+                    coef_mat(n,1)=sum(tetra_physics(iphys_tetr)%anorm(:,n)*z(1:3))
                 enddo
                 coef_mat(1,1)=coef_mat(1,1)-dist1
             endif
@@ -1667,7 +1757,7 @@ if(diag_pusher_tetry_poly) print *, 'boole',boole_approx,'dtau',dtau,'iface_new'
                         case(1)
                             coef_mat(n,2) = sum((tetra_physics_poly4(ind_tetr)%anorm_in_amat1_0(:,n) + &
                                             & perpinv * tetra_physics_poly4(ind_tetr)%anorm_in_amat1_1(:,n)) * z) + &
-                                            & sum(tetra_physics(ind_tetr)%anorm(:,n) * b(1:3))
+                                            & sum(tetra_physics(iphys_tetr)%anorm(:,n) * b(1:3))
                         case(2)
                             coef_mat(n,2) = sum((tetra_physics_poly4(ind_tetr)%anorm_in_amat1_0(:,n) + &
                                             & perpinv * tetra_physics_poly4(ind_tetr)%anorm_in_amat1_1(:,n)) * z) + &
@@ -1756,7 +1846,7 @@ if(diag_pusher_tetry_poly) print *, 'boole',boole_approx,'dtau',dtau,'iface_new'
 !
         subroutine analytic_coeff_with_precomp_perpinv(poly_order,z,coef_mat)
 !
-            use tetra_physics_mod, only: tetra_physics
+            use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
             use tetra_physics_poly_precomp_mod, only: tetra_physics_poly_perpinv,tetra_physics_poly4
 !
             implicit none
@@ -1770,10 +1860,10 @@ if(diag_pusher_tetry_poly) print *, 'boole',boole_approx,'dtau',dtau,'iface_new'
                 !Precompute quatities dependent on perpinv
 !             if(.not.boole_precomp_analytic(ind_tetr)) call make_precomp_poly_perpinv(ind_tetr)
 !
-            dist1= -tetra_physics(ind_tetr)%dist_ref
+            dist1= -tetra_physics(iphys_tetr)%dist_ref
 !
             if(poly_order.ge.0) then
-                coef_mat(:,1)=matmul(z(1:3),tetra_physics(ind_tetr)%anorm)
+                coef_mat(:,1)=matmul(z(1:3),tetra_physics(iphys_tetr)%anorm)
                 coef_mat(1,1)=coef_mat(1,1)-dist1
             endif
 !
@@ -1846,7 +1936,7 @@ if(diag_pusher_tetry_poly) print *, 'New quadratic solver is called.'
         !Find the root of the equation
         !f(tau) = a/2 * tau**2 + b * tau + c
 !        
-        use tetra_physics_mod, only: tetra_physics
+        use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
 !         use orbit_timestep_gorilla_mod, only: counter_tetrahedron_passes
         use constants, only: eps
 !
@@ -2170,7 +2260,7 @@ if(diag_pusher_tetry_poly) print *, 'New quadratic solver is called.'
 !
         use gorilla_settings_mod, only: boole_time_Hamiltonian, boole_gyrophase, boole_vpar_int, boole_vpar2_int, &
                                         & optional_quantities_type
-        use tetra_physics_mod, only: hamiltonian_time,cm_over_e,tetra_physics
+        use tetra_physics_mod, only: hamiltonian_time,cm_over_e,tetra_physics, pind, tetra_x1
         use tetra_grid_mod, only: verts_rphiz, tetra_grid
 !
         implicit none
@@ -2200,11 +2290,11 @@ if(diag_pusher_tetry_poly) print *, 'New quadratic solver is called.'
         enddo
 !
         do i = 1,n
-            dtdtau_coef(i) = sum(hamiltonian_time(ind_tetr)%vec_mismatch_der * x_coef(:,i)) + &
-                            & cm_over_e * hamiltonian_time(ind_tetr)%h1_in_curlh * vpar_coef(i) + &
-                            & cm_over_e * sum(hamiltonian_time(ind_tetr)%vec_parcurr_der * x_vpar_coef(:,i))
+            dtdtau_coef(i) = sum(hamiltonian_time(iphys_tetr)%vec_mismatch_der * x_coef(:,i)) + &
+                            & cm_over_e * hamiltonian_time(iphys_tetr)%h1_in_curlh * vpar_coef(i) + &
+                            & cm_over_e * sum(hamiltonian_time(iphys_tetr)%vec_parcurr_der * x_vpar_coef(:,i))
         enddo
-        dtdtau_coef(1) = dtdtau_coef(1) + hamiltonian_time(ind_tetr)%h1_in_curlA        
+        dtdtau_coef(1) = dtdtau_coef(1) + hamiltonian_time(iphys_tetr)%h1_in_curlA        
 !
         !Optional computation of Hamiltonian time
         if(boole_time_hamiltonian) then
@@ -2215,9 +2305,9 @@ if(diag_pusher_tetry_poly) print *, 'New quadratic solver is called.'
         !Optional computation of gyrophase
         if(boole_gyrophase) then
             do i = 1,n
-                omega_coef(i) = 1.d0/cm_over_e * sum(tetra_physics(ind_tetr)%gb * x_coef(:,i))
+                omega_coef(i) = 1.d0/cm_over_e * sum(tetra_physics(iphys_tetr)%gb * x_coef(:,i))
             enddo
-            omega_coef(1) = omega_coef(1) + 1.d0/cm_over_e * tetra_physics(ind_tetr)%bmod1
+            omega_coef(1) = omega_coef(1) + 1.d0/cm_over_e * tetra_physics(iphys_tetr)%bmod1
 !
             call poly_multiplication_coef(dtdtau_coef(1:n),omega_coef(1:n),prod_coef(1:n))
             optional_quantities%gyrophase = optional_quantities%gyrophase -  dble(sign_rhs) * &
@@ -2245,7 +2335,7 @@ if(diag_pusher_tetry_poly) print *, 'New quadratic solver is called.'
 !
     subroutine calc_t_hamiltonian(poly_order,z0,tau,t_hamiltonian)
 !
-        use tetra_physics_mod, only: hamiltonian_time,cm_over_e,tetra_physics
+        use tetra_physics_mod, only: hamiltonian_time,cm_over_e,tetra_physics, pind, tetra_x1
 !
         implicit none
 !
@@ -2270,10 +2360,10 @@ if(diag_pusher_tetry_poly) print *, 'New quadratic solver is called.'
         call poly_multiplication_coef(x_coef(2,1:n),vpar_coef(1:n),x_vpar_coef(2,1:n))
         call poly_multiplication_coef(x_coef(3,1:n),vpar_coef(1:n),x_vpar_coef(3,1:n))
 !
-        delta_t_hamiltonian = hamiltonian_time(ind_tetr)%h1_in_curlA * tau + &
-        & cm_over_e * hamiltonian_time(ind_tetr)%h1_in_curlh * moment_integration(poly_order,tau,vpar_coef(1:n))+&
-        & sum( hamiltonian_time(ind_tetr)%vec_mismatch_der * moment_integration(poly_order,tau,x_coef(:,1:n)) ) + &
-        & cm_over_e * sum(hamiltonian_time(ind_tetr)%vec_parcurr_der *  &
+        delta_t_hamiltonian = hamiltonian_time(iphys_tetr)%h1_in_curlA * tau + &
+        & cm_over_e * hamiltonian_time(iphys_tetr)%h1_in_curlh * moment_integration(poly_order,tau,vpar_coef(1:n))+&
+        & sum( hamiltonian_time(iphys_tetr)%vec_mismatch_der * moment_integration(poly_order,tau,x_coef(:,1:n)) ) + &
+        & cm_over_e * sum(hamiltonian_time(iphys_tetr)%vec_parcurr_der *  &
         & moment_integration(poly_order,tau,x_vpar_coef(:,1:n)))
 !
         !Multiply delta_t_hamiltonian with appropriate sign (We require that tau remains positive inside the algorithm)
@@ -2288,7 +2378,7 @@ if(diag_pusher_tetry_poly) print *, 'New quadratic solver is called.'
 !
     subroutine calc_t_hamiltonian_by_order(poly_order,z0,tau,delta_t_hamiltonian)
 !
-        use tetra_physics_mod, only: hamiltonian_time,cm_over_e,tetra_physics
+        use tetra_physics_mod, only: hamiltonian_time,cm_over_e,tetra_physics, pind, tetra_x1
 !
         implicit none
 !
@@ -2317,34 +2407,34 @@ if(diag_pusher_tetry_poly) print *, 'New quadratic solver is called.'
         !f(tau) = a/24 * tau**4 + b/6 * tau**3 + c/2 * tau**2 + d * tau + e
 !
         a_coef = (1.d0/5.d0) * ( &
-        & vpar_coef(5) * cm_over_e * hamiltonian_time(ind_tetr)%h1_in_curlh + &
-        & sum ( x_coef(:,5) * hamiltonian_time(ind_tetr)%vec_mismatch_der(:) ) + &
-        & cm_over_e * sum (x_vpar_coef(:,5) * hamiltonian_time(ind_tetr)%vec_parcurr_der(:) ) &
+        & vpar_coef(5) * cm_over_e * hamiltonian_time(iphys_tetr)%h1_in_curlh + &
+        & sum ( x_coef(:,5) * hamiltonian_time(iphys_tetr)%vec_mismatch_der(:) ) + &
+        & cm_over_e * sum (x_vpar_coef(:,5) * hamiltonian_time(iphys_tetr)%vec_parcurr_der(:) ) &
         & )
 !
         b_coef = (1.d0/4.d0) * ( &
-        & vpar_coef(4) * cm_over_e * hamiltonian_time(ind_tetr)%h1_in_curlh + &
-        & sum ( x_coef(:,4) * hamiltonian_time(ind_tetr)%vec_mismatch_der(:) ) + &
-        & cm_over_e * sum (x_vpar_coef(:,4) * hamiltonian_time(ind_tetr)%vec_parcurr_der(:) ) &
+        & vpar_coef(4) * cm_over_e * hamiltonian_time(iphys_tetr)%h1_in_curlh + &
+        & sum ( x_coef(:,4) * hamiltonian_time(iphys_tetr)%vec_mismatch_der(:) ) + &
+        & cm_over_e * sum (x_vpar_coef(:,4) * hamiltonian_time(iphys_tetr)%vec_parcurr_der(:) ) &
         & )
 !
         c_coef = (1.d0/3.d0) * ( &
-        & vpar_coef(3) * cm_over_e * hamiltonian_time(ind_tetr)%h1_in_curlh + &
-        & sum ( x_coef(:,3) * hamiltonian_time(ind_tetr)%vec_mismatch_der(:) ) + &
-        & cm_over_e * sum (x_vpar_coef(:,3) * hamiltonian_time(ind_tetr)%vec_parcurr_der(:) ) &
+        & vpar_coef(3) * cm_over_e * hamiltonian_time(iphys_tetr)%h1_in_curlh + &
+        & sum ( x_coef(:,3) * hamiltonian_time(iphys_tetr)%vec_mismatch_der(:) ) + &
+        & cm_over_e * sum (x_vpar_coef(:,3) * hamiltonian_time(iphys_tetr)%vec_parcurr_der(:) ) &
         & )
 !
         d_coef = 0.5d0 *(  &
-        & vpar_coef(2) * cm_over_e * hamiltonian_time(ind_tetr)%h1_in_curlh + &
-        & sum ( x_coef(:,2) * hamiltonian_time(ind_tetr)%vec_mismatch_der(:) ) + &
-        & cm_over_e * sum (x_vpar_coef(:,2) * hamiltonian_time(ind_tetr)%vec_parcurr_der(:) ) &
+        & vpar_coef(2) * cm_over_e * hamiltonian_time(iphys_tetr)%h1_in_curlh + &
+        & sum ( x_coef(:,2) * hamiltonian_time(iphys_tetr)%vec_mismatch_der(:) ) + &
+        & cm_over_e * sum (x_vpar_coef(:,2) * hamiltonian_time(iphys_tetr)%vec_parcurr_der(:) ) &
         & )
 !
         e_coef = ( &
-        & hamiltonian_time(ind_tetr)%h1_in_curlA + &
-        & vpar_coef(1) * cm_over_e * hamiltonian_time(ind_tetr)%h1_in_curlh + &
-        & sum( x_coef(:,1) * hamiltonian_time(ind_tetr)%vec_mismatch_der(:) ) + &
-        & cm_over_e * sum( x_vpar_coef(:,1) * hamiltonian_time(ind_tetr)%vec_parcurr_der(:) ) &
+        & hamiltonian_time(iphys_tetr)%h1_in_curlA + &
+        & vpar_coef(1) * cm_over_e * hamiltonian_time(iphys_tetr)%h1_in_curlh + &
+        & sum( x_coef(:,1) * hamiltonian_time(iphys_tetr)%vec_mismatch_der(:) ) + &
+        & cm_over_e * sum( x_vpar_coef(:,1) * hamiltonian_time(iphys_tetr)%vec_parcurr_der(:) ) &
         & )
 !
         delta_t_hamiltonian = &
@@ -2361,7 +2451,7 @@ if(diag_pusher_tetry_poly) print *, 'New quadratic solver is called.'
 !
     subroutine get_t_hamiltonian_root(poly_order,z0,t_remain,tau_t_hamiltonian_root)
 !
-        use tetra_physics_mod, only: hamiltonian_time,cm_over_e,tetra_physics
+        use tetra_physics_mod, only: hamiltonian_time,cm_over_e,tetra_physics, pind, tetra_x1
 !
         implicit none
 !
@@ -2394,33 +2484,33 @@ if(diag_pusher_tetry_poly) print *, 'New quadratic solver is called.'
         !t_hamiltonian(tau) = b * tau**4 + c * tau**3 + d * tau**2 + e * tau - t_remain == 0
 !
         e_coef = ( &
-        & hamiltonian_time(ind_tetr)%h1_in_curlA + &
-        & vpar_coef(1) * cm_over_e * hamiltonian_time(ind_tetr)%h1_in_curlh + &
-        & sum( x_coef(:,1) * hamiltonian_time(ind_tetr)%vec_mismatch_der(:) ) + &
-        & cm_over_e * sum( x_vpar_coef(:,1) * hamiltonian_time(ind_tetr)%vec_parcurr_der(:) ) &
+        & hamiltonian_time(iphys_tetr)%h1_in_curlA + &
+        & vpar_coef(1) * cm_over_e * hamiltonian_time(iphys_tetr)%h1_in_curlh + &
+        & sum( x_coef(:,1) * hamiltonian_time(iphys_tetr)%vec_mismatch_der(:) ) + &
+        & cm_over_e * sum( x_vpar_coef(:,1) * hamiltonian_time(iphys_tetr)%vec_parcurr_der(:) ) &
         & )
 !
         if(poly_order.ge.1) then
             d_coef = 0.5d0 *(  &
-            & vpar_coef(2) * cm_over_e * hamiltonian_time(ind_tetr)%h1_in_curlh + &
-            & sum ( x_coef(:,2) * hamiltonian_time(ind_tetr)%vec_mismatch_der(:) ) + &
-            & cm_over_e * sum (x_vpar_coef(:,2) * hamiltonian_time(ind_tetr)%vec_parcurr_der(:) ) &
+            & vpar_coef(2) * cm_over_e * hamiltonian_time(iphys_tetr)%h1_in_curlh + &
+            & sum ( x_coef(:,2) * hamiltonian_time(iphys_tetr)%vec_mismatch_der(:) ) + &
+            & cm_over_e * sum (x_vpar_coef(:,2) * hamiltonian_time(iphys_tetr)%vec_parcurr_der(:) ) &
             & )
         endif
 !
         if(poly_order.ge.2) then
             c_coef = (1.d0/3.d0) * ( &
-            & vpar_coef(3) * cm_over_e * hamiltonian_time(ind_tetr)%h1_in_curlh + &
-            & sum ( x_coef(:,3) * hamiltonian_time(ind_tetr)%vec_mismatch_der(:) ) + &
-            & cm_over_e * sum (x_vpar_coef(:,3) * hamiltonian_time(ind_tetr)%vec_parcurr_der(:) ) &
+            & vpar_coef(3) * cm_over_e * hamiltonian_time(iphys_tetr)%h1_in_curlh + &
+            & sum ( x_coef(:,3) * hamiltonian_time(iphys_tetr)%vec_mismatch_der(:) ) + &
+            & cm_over_e * sum (x_vpar_coef(:,3) * hamiltonian_time(iphys_tetr)%vec_parcurr_der(:) ) &
             & )
         endif
 !
         if(poly_order.ge.3) then
             b_coef = (1.d0/4.d0) * ( &
-            & vpar_coef(4) * cm_over_e * hamiltonian_time(ind_tetr)%h1_in_curlh + &
-            & sum ( x_coef(:,4) * hamiltonian_time(ind_tetr)%vec_mismatch_der(:) ) + &
-            & cm_over_e * sum (x_vpar_coef(:,4) * hamiltonian_time(ind_tetr)%vec_parcurr_der(:) ) &
+            & vpar_coef(4) * cm_over_e * hamiltonian_time(iphys_tetr)%h1_in_curlh + &
+            & sum ( x_coef(:,4) * hamiltonian_time(iphys_tetr)%vec_mismatch_der(:) ) + &
+            & cm_over_e * sum (x_vpar_coef(:,4) * hamiltonian_time(iphys_tetr)%vec_parcurr_der(:) ) &
             & )
         endif
 !
@@ -2708,7 +2798,7 @@ if(diag_pusher_tetry_poly) print *, 'New quadratic solver is called.'
 !    
     function normal_distance_func(z123,iface)
 !
-        use tetra_physics_mod, only: tetra_physics
+        use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
 !
         implicit none
 !
@@ -2716,9 +2806,9 @@ if(diag_pusher_tetry_poly) print *, 'New quadratic solver is called.'
         double precision, dimension(3),intent(in)   :: z123
         double precision                            :: normal_distance_func,dist1
 !
-        dist1= -tetra_physics(ind_tetr)%dist_ref
+        dist1= -tetra_physics(iphys_tetr)%dist_ref
 !
-        normal_distance_func=sum(z123*tetra_physics(ind_tetr)%anorm(:,iface))
+        normal_distance_func=sum(z123*tetra_physics(iphys_tetr)%anorm(:,iface))
         if(iface.eq.1) normal_distance_func=normal_distance_func-dist1   !Correction for the one plane that is not lying in the first vertex
 !        
     end function normal_distance_func
@@ -2728,7 +2818,7 @@ if(diag_pusher_tetry_poly) print *, 'New quadratic solver is called.'
     function normal_velocity_func(z,iface)
 !
         use tetra_physics_poly_precomp_mod, only: tetra_physics_poly4,tetra_physics_poly1
-        use tetra_physics_mod, only: tetra_physics, cm_over_e
+        use tetra_physics_mod, only: tetra_physics, cm_over_e, pind, tetra_x1
         use poly_without_precomp_mod, only: b
         use gorilla_settings_mod, only: i_precomp, boole_strong_electric_field
         use constants, only: clight
@@ -2740,19 +2830,19 @@ if(diag_pusher_tetry_poly) print *, 'New quadratic solver is called.'
         double precision                            :: normal_velocity_func
 !
         if(i_precomp.eq.0) then
-            normal_velocity_func = (sum((-clight*tetra_physics_poly1(ind_tetr)%anorm_in_betmat(:,iface) + &
-                        & perpinv*cm_over_e*tetra_physics_poly1(ind_tetr)%anorm_in_alpmat(:,iface)) * z(1:3)) + &
-                        & tetra_physics_poly1(ind_tetr)%anorm_in_betvec(iface) * z(4)) * dble(sign_rhs) + &
-                        & sum(tetra_physics(ind_tetr)%anorm(:,iface) * b(1:3))
+            normal_velocity_func = (sum((-clight*tetra_physics_poly1(iphys_tetr)%anorm_in_betmat(:,iface) + &
+                        & perpinv*cm_over_e*tetra_physics_poly1(iphys_tetr)%anorm_in_alpmat(:,iface)) * z(1:3)) + &
+                        & tetra_physics_poly1(iphys_tetr)%anorm_in_betvec(iface) * z(4)) * dble(sign_rhs) + &
+                        & sum(tetra_physics(iphys_tetr)%anorm(:,iface) * b(1:3))
             if(boole_strong_electric_field) then
                 normal_velocity_func = normal_velocity_func + & 
-                                    &   (sum(- 0.5d0*cm_over_e*tetra_physics_poly1(ind_tetr)%anorm_in_gammat(:,iface) * z(1:3)) &
-                                    &   + cm_over_e*tetra_physics_poly1(ind_tetr)%anorm_in_gamvec(iface) * z(4)) * dble(sign_rhs) 
+                                    &   (sum(- 0.5d0*cm_over_e*tetra_physics_poly1(iphys_tetr)%anorm_in_gammat(:,iface) * z(1:3)) &
+                                    &   + cm_over_e*tetra_physics_poly1(iphys_tetr)%anorm_in_gamvec(iface) * z(4)) * dble(sign_rhs) 
             endif
         else
             normal_velocity_func = sum((tetra_physics_poly4(ind_tetr)%anorm_in_amat1_0(:,iface) + &
                                     & perpinv * tetra_physics_poly4(ind_tetr)%anorm_in_amat1_1(:,iface)) * z) * dble(sign_rhs) + &
-                                    & sum(tetra_physics(ind_tetr)%anorm(:,iface) * b(1:3))
+                                    & sum(tetra_physics(iphys_tetr)%anorm(:,iface) * b(1:3))
         endif
 !        
     end function normal_velocity_func
@@ -2760,7 +2850,7 @@ if(diag_pusher_tetry_poly) print *, 'New quadratic solver is called.'
     function normal_v_func_from_trajectory(poly_order,iface,tau)
 !
             use poly_without_precomp_mod
-            use tetra_physics_mod, only: tetra_physics
+            use tetra_physics_mod, only: tetra_physics, pind, tetra_x1
 !
             implicit none
 !
@@ -2770,24 +2860,24 @@ if(diag_pusher_tetry_poly) print *, 'New quadratic solver is called.'
             double precision                             :: normal_v_func_from_trajectory
 !
             if(poly_order.ge.1) then
-                normal_v_func_from_trajectory = sum(tetra_physics(ind_tetr)%anorm(:,iface) * (b(1:3)+amat_in_z(1:3)))
+                normal_v_func_from_trajectory = sum(tetra_physics(iphys_tetr)%anorm(:,iface) * (b(1:3)+amat_in_z(1:3)))
             endif
 !
             if(poly_order.ge.2) then
                 tau2_half = tau**2*0.5d0
-                normal_v_func_from_trajectory = normal_v_func_from_trajectory + sum(tetra_physics(ind_tetr)%anorm(:,iface) * &
+                normal_v_func_from_trajectory = normal_v_func_from_trajectory + sum(tetra_physics(iphys_tetr)%anorm(:,iface) * &
                                                 tau*(amat_in_b(1:3) + amat2_in_z(1:3)))
             endif
 !
             if(poly_order.ge.3) then
                 tau2_half = tau**2*0.5d0
-                normal_v_func_from_trajectory = normal_v_func_from_trajectory + sum(tetra_physics(ind_tetr)%anorm(:,iface) * &
+                normal_v_func_from_trajectory = normal_v_func_from_trajectory + sum(tetra_physics(iphys_tetr)%anorm(:,iface) * &
                                                 tau2_half*(amat2_in_b(1:3) + amat3_in_z(1:3)))
             endif
 
             if(poly_order.ge.4) then
                 tau3_sixth = tau**3/6.d0
-                normal_v_func_from_trajectory = normal_v_func_from_trajectory + sum(tetra_physics(ind_tetr)%anorm(:,iface) * &
+                normal_v_func_from_trajectory = normal_v_func_from_trajectory + sum(tetra_physics(iphys_tetr)%anorm(:,iface) * &
                                                 tau3_sixth *(amat3_in_b(1:3) + amat4_in_z(1:3)))
             endif
 !        
@@ -2797,7 +2887,7 @@ if(diag_pusher_tetry_poly) print *, 'New quadratic solver is called.'
 !
     subroutine physical_estimate_tau(tau_est)
 !
-        use tetra_physics_mod, only: tetra_physics,cm_over_e
+        use tetra_physics_mod, only: tetra_physics,cm_over_e, pind, tetra_x1
         use tetra_grid_settings_mod, only: grid_size
         use constants, only : clight
         use gorilla_settings_mod, only: boole_strong_electric_field
@@ -2809,16 +2899,16 @@ if(diag_pusher_tetry_poly) print *, 'New quadratic solver is called.'
         double precision, parameter                :: eps_modulation = 0.1d0
 !                      
         !Tetrahdron reference distance
-        tetra_dist_ref = abs(tetra_physics(ind_tetr)%tetra_dist_ref)
+        tetra_dist_ref = abs(tetra_physics(iphys_tetr)%tetra_dist_ref)
 !        
         vperp2 = -2.d0*perpinv*bmod0
 !
         !ExB drift velocity
         !Only in case of strong electric field mode, ExB drift directly calculated during tetra_physics-setup
         if (boole_strong_electric_field) then
-            vd_ExB = tetra_physics(ind_tetr)%v_E_mod_average
+            vd_ExB = tetra_physics(iphys_tetr)%v_E_mod_average
         else
-            vd_ExB = abs(clight/bmod0*tetra_physics(ind_tetr)%Er_mod)
+            vd_ExB = abs(clight/bmod0*tetra_physics(iphys_tetr)%Er_mod)
         endif
         boole_vd_ExB = .true.
         if(vd_ExB.eq.0.d0) boole_vd_ExB = .false.
@@ -2830,7 +2920,7 @@ if(diag_pusher_tetry_poly) print *, 'New quadratic solver is called.'
         !Actually dt_ref (Save on additional variable dt_ref):
         if(boole_vd_ExB.and.boole_vperp) then
             tau_est = minval([abs(tetra_dist_ref/z_init(4)), &
-            & sqrt(tetra_dist_ref*vmod0*tetra_physics(ind_tetr)%R1 / &
+            & sqrt(tetra_dist_ref*vmod0*tetra_physics(iphys_tetr)%R1 / &
             & (vperp2*grid_size(2)*eps_modulation) ), &
             & tetra_dist_ref/vd_ExB],1)         
         elseif(boole_vd_ExB.and.(.not.boole_vperp)) then
@@ -2838,7 +2928,7 @@ if(diag_pusher_tetry_poly) print *, 'New quadratic solver is called.'
             & tetra_dist_ref/vd_ExB],1)        
         elseif((.not.boole_vd_ExB).and.boole_vperp) then
             tau_est = minval([abs(tetra_dist_ref/z_init(4)), &
-            & sqrt(tetra_dist_ref*vmod0*tetra_physics(ind_tetr)%R1 / &
+            & sqrt(tetra_dist_ref*vmod0*tetra_physics(iphys_tetr)%R1 / &
             & (vperp2*grid_size(2)*eps_modulation) )],1)          
         else
             tau_est = abs(tetra_dist_ref/z_init(4))            
@@ -3176,7 +3266,7 @@ module par_adiab_inv_poly_mod
         use pusher_tetra_poly_mod, only: dt_dtau_const,z_init,ind_tetr, perpinv, &
                                                 number_of_integration_steps, intermediate_z0_list, tau_steps_list, &
                                                 & set_integration_coef_manually
-        use tetra_physics_mod, only: particle_mass,tetra_physics
+        use tetra_physics_mod, only: particle_mass,tetra_physics, pind, tetra_x1
         use gorilla_diag_mod, only: diag_pusher_tetry_poly_adaptive
 !  
         implicit none
@@ -3247,7 +3337,7 @@ endif
                     z = intermediate_z0_list(:,turning_index)
                     call set_integration_coef_manually(poly_order,z)
                     call analytic_integration_external(poly_order,z,tau_part1)
-                    x=z(1:3)+tetra_physics(ind_tetr)%x1
+                    x=z(1:3)+tetra_x1(:,ind_tetr)
 !
                     ! write coordinates for poincare cuts
                     !$omp critical
