@@ -121,4 +121,15 @@ add_test(NAME efit_grid
   WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/efit_grid)
 set_tests_properties(efit_grid PROPERTIES PASS_REGULAR_EXPRESSION "PASS" FAIL_REGULAR_EXPRESSION "FAIL:")
 
+# find_tetra with the search-box grid: markers just below the lower R edge are outside the domain
+add_executable(test_find_tetra_bounds_driver.x
+  SRC/TESTS/test_find_tetra_bounds_driver.f90
+)
+target_link_libraries(test_find_tetra_bounds_driver.x GORILLA netcdff netcdf lapack)
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/find_tetra_bounds)
+add_test(NAME find_tetra_bounds
+  COMMAND test_find_tetra_bounds_driver.x ${CMAKE_CURRENT_SOURCE_DIR}/MHD_EQUILIBRIA
+  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/find_tetra_bounds)
+set_tests_properties(find_tetra_bounds PROPERTIES PASS_REGULAR_EXPRESSION "PASS" FAIL_REGULAR_EXPRESSION "FAIL:")
+
 message(${CMAKE_HOST_SYSTEM_PROCESSOR})

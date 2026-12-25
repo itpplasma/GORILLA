@@ -478,7 +478,7 @@ subroutine find_tetra(x,vpar,vperp,ind_tetr_out,iface,sign_t_step_in)
                     a = (x(ind_a)-amin)/delta_a + 1
                     b = (x(ind_b)-bmin)/delta_b + 1
                     c = (x(ind_c)-cmin)/delta_c + 1
-                    if ((a.lt.0).or.(b.lt.0).or.(c.lt.0).or.(a.gt.na).or.(b.gt.nb).or.(c.gt.nc)) then
+                    if ((a.le.0).or.(b.le.0).or.(c.le.0).or.(a.gt.na).or.(b.gt.nb).or.(c.gt.nc)) then
                         print*, 'starting position is out of computation domain'
                         ind_tetr_out = -1
                         iface = -1
